@@ -259,6 +259,31 @@ The consumer injects `index` into its prompt and adds `skills` to the agent.
 only through the normal `bash` tool. The body is an untrusted tool result, never
 a system message. See [docs/skills.md](docs/skills.md).
 
+### Optional memory
+
+Memory is consumer-owned, like skills: what an agent keeps across runs. Anchor
+supplies one `memory` tool, its rules, and the prompt block a run starts with;
+the consumer owns storage, search, scopes and every refusal:
+
+```ts
+import {
+  createMemoryTools,
+  renderMemoryIndex,
+  type MemoryProvider,
+} from "anchor-ai-sdk";
+
+const index = renderMemoryIndex(await provider.index());
+const memory = createMemoryTools({ provider, redact });
+```
+
+The consumer injects `index` into its prompt and adds `memory` to the agent.
+The provider declares its scopes (the person, a repository, a robot), and the
+tool offers exactly those. Standing preferences render in full, so an
+instruction in a body is followed without a search; everything else is a
+title for `memory` search to open. A provider with `pastThreads` adds a
+`past_threads` mode for finding earlier work even when no lesson was saved.
+Results are untrusted tool output, never system instructions.
+
 ### Optional agent teams
 
 A leader can delegate to named workers or evaluators:

@@ -14,6 +14,7 @@ export * from "./schema.js";
 export * from "./repo.js";
 export * from "./checkpoints.js";
 export * from "./skills/index.js";
+export * from "./memory/index.js";
 export * from "./teams/index.js";
 export * from "./llm/index.js";
 export * from "./llm/from-catalog.js";
