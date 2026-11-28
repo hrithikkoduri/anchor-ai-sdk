@@ -9,6 +9,18 @@ the canonical deferred-work ledger is [`ROADMAP.md`](../ROADMAP.md); architectur
 decisions are in [`DECISIONS.md`](../DECISIONS.md); the ranked harness assessment
 is in [`docs/harness-assessment-2026-10.md`](harness-assessment-2026-10.md).
 
+## v0.10.4 (publish from `release/0.10.4`, which is v0.10.3 plus this fix)
+
+- With `promptCache` on, the second cache breakpoint follows the newest tool
+  result instead of the last text message. In a tool loop the tail is almost
+  all tool results, and they were billed at the full input rate on every call.
+  A marked tool message goes out as one text part with `cache_control`;
+  unmarked ones stay plain strings, and nothing changes without `promptCache`.
+- Measured on Claude Sonnet 5.5 via OpenRouter, 9-call read loop: cache reads
+  25.4% -> 83.4% of prompt tokens, cost $0.573 -> $0.184.
+
+Verification for v0.10.4: `npm run typecheck`, `npm test`.
+
 ## v0.10.3 (prepared; publish from `fix/stream-retry`)
 
 - A response stream that dies mid-flight is the same call made again instead of
