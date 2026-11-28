@@ -61,7 +61,7 @@ describe("anthropic wire", () => {
     const cache = cacheControlFor({ ttl: "5m" });
     const { system, messages } = toWire(loop, [0, 4], cache);
     expect(system[0]).toMatchObject({ cache_control: { type: "ephemeral", ttl: "5m" } });
-    const tail = messages[2]!.content as Array<Record<string, unknown>>;
+    const tail = messages[2]!.content as unknown as Array<Record<string, unknown>>;
     expect(tail[1]).toMatchObject({ tool_use_id: "b", cache_control: { type: "ephemeral", ttl: "5m" } });
     expect(tail[2]!.cache_control).toBeUndefined();
     expect(toWire(loop, [0, 4], undefined).system[0]!.cache_control).toBeUndefined();

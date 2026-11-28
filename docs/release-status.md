@@ -9,6 +9,21 @@ the canonical deferred-work ledger is [`ROADMAP.md`](../ROADMAP.md); architectur
 decisions are in [`DECISIONS.md`](../DECISIONS.md); the ranked harness assessment
 is in [`docs/harness-assessment-2026-10.md`](harness-assessment-2026-10.md).
 
+## v0.12.0 (publish from `feat/anthropic-client`, on top of v0.11.0)
+
+- `AnthropicClient`: Claude on Anthropic's own Messages API through the official
+  SDK. `createLLMClient` / `llmFromCatalog` return it for `api.anthropic.com`.
+  Prompt caching (`cache_control` on the engine's breakpoints), effort, and
+  adaptive summarized thinking replayed unchanged, with `drop_block` so the
+  engine's per-turn history rebuild drops a stale thinking block instead of
+  failing the request. Priced from list prices (cache writes 1.25x / 2x,
+  Haiku 5.5's long-context tier); the catalog reads the context window.
+- The OpenAI compatibility endpoint is not used for Claude: it ignores caching,
+  effort and thinking.
+
+Verification for v0.12.0: `npm run typecheck`, `npm test`, and a live 9-call
+tool loop on Claude Sonnet 5.5.
+
 ## v0.10.4 (publish from `release/0.10.4`, which is v0.10.3 plus this fix)
 
 - With `promptCache` on, the second cache breakpoint follows the newest tool
