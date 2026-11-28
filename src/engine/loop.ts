@@ -1221,13 +1221,21 @@ async function runOne(
   /**
    * Cache the stable prefix, never the turn-scoped block. The adapter only
    * emits `cache_control` when the consumer enabled `promptCache`.
+   *
+   * The second breakpoint sits on the newest stable message, tool results
+   * included: in a tool loop the tail is almost all tool results, and a
+   * breakpoint held back on the last text message leaves every one of them
+   * billed at the full input rate on every call. Only an assistant turn with
+   * no text (tool calls alone) and an empty message cannot carry a marker.
    */
   const cacheBreakpointsFor = (modelMessages: LLMMessage[]): number[] => {
     const markable = (message: LLMMessage | undefined): boolean =>
       !!message &&
       (message.role === "system" ||
         message.role === "user" ||
-        (message.role === "assistant" && !!message.content));
+        message.role === "tool" ||
+        message.role === "assistant") &&
+      !!message.content;
     const indexes = new Set<number>();
     if (markable(modelMessages[0])) indexes.add(0);
     const turn = turnState();
