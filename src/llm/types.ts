@@ -99,7 +99,7 @@ export interface LLMResponse {
  * - `"openrouter"` sends `reasoning_details` verbatim, else `reasoning`
  * - `false` sends nothing (the default)
  */
-export type ReasoningPassback = "deepseek" | "openrouter" | false;
+export type ReasoningPassback = "deepseek" | "openrouter" | "anthropic" | false;
 
 /** Provider-normalized reasoning budget (OpenRouter/OpenAI vocabulary). */
 export type ReasoningEffort =
