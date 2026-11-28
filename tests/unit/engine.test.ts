@@ -110,6 +110,27 @@ describe("agent runtime", () => {
     expect(phased.seen[0]!.cacheBreakpoints).toEqual([0]);
   });
 
+  it("moves the cache breakpoint onto the newest tool result in a tool loop", async () => {
+    const llm = scripted([
+      call("read_file", { path: "src/sum.js" }),
+      call("read_file", { path: "test.js" }),
+      { text: "add() drops negatives." },
+    ]);
+    await runAgent(userTurn("Why do the tests fail?"), {
+      llm,
+      sandbox,
+      agent: codingAgent,
+    });
+    expect(llm.seen).toHaveLength(3);
+    for (const request of llm.seen.slice(1)) {
+      const breakpoints = request.cacheBreakpoints ?? [];
+      // The turn-scoped state is last; the newest tool result sits just
+      // before it and carries the breakpoint, so the tool tail is cached.
+      expect(breakpoints).toEqual([0, request.messages.length - 2]);
+      expect(request.messages.at(-2)).toMatchObject({ role: "tool" });
+    }
+  });
+
   it("never puts a message between an assistant's tool calls and their results (phases on)", async () => {
     const llm = scripted([
       {

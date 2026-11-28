@@ -270,13 +270,13 @@ function toWireMessages(
       return out;
     }
     if (m.role === "tool") {
-      // Tool results stay strings for OpenAI-compatible gateways. A cache
-      // breakpoint on a tool result is not portable, so the engine chooses
-      // the nearest preceding text message instead.
+      // A tool result stays a plain string unless it carries the cache
+      // breakpoint; markers are only sent when the consumer turned on
+      // `promptCache` for a provider that accepts them.
       return {
         role: "tool",
         tool_call_id: m.tool_call_id,
-        content: m.content ?? "",
+        content: m.content ? textWithCache(m.content, marker) : (m.content ?? ""),
       };
     }
     if (m.role === "user" && m.images && m.images.length > 0) {
