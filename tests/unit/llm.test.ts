@@ -333,6 +333,44 @@ describe("OpenAICompatibleClient", () => {
     ]);
   });
 
+  it("puts a cache breakpoint on a tool result only when one is marked", async () => {
+    let body: Record<string, unknown> = {};
+    const fetchImpl: typeof fetch = async (_url, init) => {
+      body = JSON.parse(String(init?.body));
+      return sseResponse(TEXT_FRAMES);
+    };
+    const messages = [
+      { role: "system" as const, content: "stable prefix" },
+      { role: "user" as const, content: "read both" },
+      {
+        role: "assistant" as const,
+        content: "",
+        tool_calls: [
+          { id: "a", name: "read_file", arguments: "{}" },
+          { id: "b", name: "read_file", arguments: "{}" },
+        ],
+      },
+      { role: "tool" as const, tool_call_id: "a", content: "first" },
+      { role: "tool" as const, tool_call_id: "b", content: "second" },
+    ];
+    await make(fetchImpl, { promptCache: true }).complete({
+      messages,
+      cacheBreakpoints: [0, 4],
+    });
+    let wire = body.messages as Array<Record<string, unknown>>;
+    expect(wire[2]!.content).toBe("");
+    expect(wire[3]!.content).toBe("first");
+    expect(wire[4]).toEqual({
+      role: "tool",
+      tool_call_id: "b",
+      content: [{ type: "text", text: "second", cache_control: { type: "ephemeral" } }],
+    });
+
+    await make(fetchImpl).complete({ messages, cacheBreakpoints: [0, 4] });
+    wire = body.messages as Array<Record<string, unknown>>;
+    expect(wire[4]!.content).toBe("second");
+  });
+
   it("defaults the cache breakpoint to the system message and is off by default", async () => {
     let body: Record<string, unknown> = {};
     const fetchImpl: typeof fetch = async (_url, init) => {
