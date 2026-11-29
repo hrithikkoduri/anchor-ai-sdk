@@ -384,6 +384,67 @@ describe("agent runtime", () => {
     expect((await store.load("long"))!.summary).toContain("COMPACTED");
   });
 
+  it("does not fold again every step when a fold cannot get under the budget", async () => {
+    // Issue 575: a message the fold must keep was alone over the budget, so
+    // every later step folded only the previous fold's note.
+    const store = new MemoryThreadStore();
+    await store.save("pinned", {
+      messages: [
+        { role: "user", content: "old request" },
+        { role: "assistant", content: "x".repeat(2000) },
+      ],
+    });
+    const llm = scripted([
+      call("bash", { command: "echo one" }),
+      call("bash", { command: "echo two" }),
+      call("bash", { command: "echo three" }),
+      { text: "Done." },
+    ]);
+    const result = await runAgent(userTurn("y".repeat(4000)), {
+      llm,
+      sandbox,
+      agent: codingAgent,
+      thread: { store, id: "pinned" },
+      compaction: { maxEstimatedTokens: 300, keepRecentTokens: 100 },
+      onEvent: (event) => events.push(event),
+    });
+    expect(result.reason).toBe("finished");
+    expect(events.filter((event) => event.type === "compacted")).toHaveLength(1);
+    expect(
+      events.some(
+        (event) =>
+          event.type === "advisory" && event.kind === "compaction_ineffective",
+      ),
+    ).toBe(true);
+  });
+
+  it("does not fold a short conversation because it carries a large image", async () => {
+    const screenshot = `data:image/png;base64,${"A".repeat(1_800_000)}`;
+    const store = new MemoryThreadStore();
+    await store.save("shot", {
+      messages: [
+        { role: "user", content: "earlier question" },
+        { role: "assistant", content: "earlier answer" },
+      ],
+    });
+    const llm = scripted([call("bash", { command: "echo one" }), { text: "Done." }]);
+    const result = await runAgent(
+      userTurn("What is wrong here?", {
+        images: [{ id: "shot", mime: "image/png", url: screenshot }],
+      }),
+      {
+        llm,
+        sandbox,
+        agent: codingAgent,
+        thread: { store, id: "shot" },
+        compaction: { maxEstimatedTokens: 100_000, keepRecentTokens: 25_000 },
+        onEvent: (event) => events.push(event),
+      },
+    );
+    expect(result.reason).toBe("finished");
+    expect(events.some((event) => event.type === "compacted")).toBe(false);
+  });
+
   it("persists completed tool batches, and clears resume state after a response", async () => {
     class CountingStore extends MemoryThreadStore {
       saves = 0;
