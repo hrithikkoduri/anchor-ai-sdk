@@ -228,21 +228,30 @@ export function compactionForContextWindow(
   };
 }
 
-/** Rough token estimate: characters / 4, plus tool-call overhead. No tokenizer dependency. */
+/**
+ * What one image costs the model, in tokens, whatever its file size. Providers
+ * scale an image down before reading it (Claude to ~1.15 megapixels, about
+ * 1.6k tokens; OpenAI's high detail tops out near that), so its bytes never
+ * reach the model as text. Counting its URL instead made a pasted 1 MB
+ * screenshot, sent as a base64 data URL, look like ~350k tokens.
+ */
+export const IMAGE_TOKEN_ESTIMATE = 1_600;
+
+/** Rough token estimate: characters / 4, plus tool-call overhead and a fixed cost per image. No tokenizer dependency. */
 export function estimateTokens(messages: LLMMessage[]): number {
   let chars = 0;
+  let images = 0;
   for (const m of messages) {
     chars += m.content?.length ?? 0;
-    // Provider image pricing varies; count the URL/alt plus a small fixed
-    // overhead so an image-bearing turn is not estimated as free.
     for (const image of m.images ?? []) {
-      chars += image.url.length + (image.alt?.length ?? 0) + 400;
+      chars += image.alt?.length ?? 0;
+      images += 1;
     }
     for (const tc of m.tool_calls ?? []) {
       chars += tc.name.length + tc.arguments.length;
     }
   }
-  return Math.ceil(chars / 4);
+  return Math.ceil(chars / 4) + images * IMAGE_TOKEN_ESTIMATE;
 }
 
 /**
