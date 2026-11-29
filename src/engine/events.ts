@@ -214,6 +214,7 @@ type AgentEventBody =
         | "verbose_turn"
         | "assistant_text_elided"
         | "tool_results_elided"
+        | "compaction_ineffective"
         | "prose_checkpoint"
         | "repeated_call"
         | "empty_turn"

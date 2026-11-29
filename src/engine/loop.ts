@@ -1176,6 +1176,13 @@ async function runOne(
     opts.compaction === false
       ? null
       : { ...DEFAULT_COMPACTION, ...opts.compaction };
+  /**
+   * The estimate a fold could not bring under the budget (what it cannot fold:
+   * the system prompt, the current request and the kept tail). Folding again
+   * before the conversation has grown by a keep-budget past it would only fold
+   * the previous fold's note, a model call per step for nothing.
+   */
+  let unfoldableTokens: number | undefined;
   // The model's view of the transcript, bounded by assistant-text elision
   // (#77). `messages` stays whole — this only changes what is SENT.
   const elidedByMessage = new WeakMap<LLMMessage, LLMMessage>();
@@ -2381,10 +2388,14 @@ async function runOne(
         }
       }
       // With elision on, the fold triggers on what would actually be sent.
+      const estimated = compact
+        ? estimateTokens(toolElision ? forModel(false) : messages)
+        : 0;
       if (
         compact &&
-        estimateTokens(toolElision ? forModel(false) : messages) >
-          compact.maxEstimatedTokens
+        estimated > compact.maxEstimatedTokens &&
+        (unfoldableTokens === undefined ||
+          estimated - unfoldableTokens >= compact.keepRecentTokens)
       ) {
         let folded = null as Awaited<
           ReturnType<typeof compactConversation>
@@ -2454,6 +2465,17 @@ async function runOne(
             folding: folded.foldingPreview,
             usage: folded.usage,
           });
+          const left = estimateTokens(toolElision ? forModel(false) : messages);
+          unfoldableTokens = left > compact.maxEstimatedTokens ? left : undefined;
+          if (unfoldableTokens !== undefined)
+            emit({
+              type: "advisory",
+              kind: "compaction_ineffective",
+              detail:
+                `step ${steps + 1}: the fold left an estimated ${left} tokens, over the ` +
+                `${compact.maxEstimatedTokens} budget; the next fold waits for ` +
+                `${compact.keepRecentTokens} more tokens of conversation`,
+            });
           // Compaction itself consumes budget; check again before inference.
           const after = budget.exceeded(stepsBefore + steps);
           if (after)
