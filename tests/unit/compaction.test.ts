@@ -8,6 +8,7 @@ import {
   compactConversation,
   estimateTokens,
   findCompactionCut,
+  IMAGE_TOKEN_ESTIMATE,
 } from "../../src/engine/compaction.js";
 import type { LLMClient, LLMMessage } from "../../src/llm/types.js";
 
@@ -39,6 +40,16 @@ describe("estimateTokens", () => {
       },
     ];
     expect(estimateTokens(messages)).toBe(Math.ceil((8 + 4 + 8) / 4));
+  });
+
+  it("counts an image at a fixed cost, not by the length of its data URL", () => {
+    const image = (bytes: number) => ({
+      role: "user" as const,
+      content: "look",
+      images: [{ id: "i", mime: "image/png" as const, url: `data:image/png;base64,${"A".repeat(bytes)}` }],
+    });
+    expect(estimateTokens([image(1_800_000)])).toBe(estimateTokens([image(100)]));
+    expect(estimateTokens([image(100)])).toBe(Math.ceil(4 / 4) + IMAGE_TOKEN_ESTIMATE);
   });
 });
 
