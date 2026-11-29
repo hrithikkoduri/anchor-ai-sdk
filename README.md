@@ -105,8 +105,8 @@ the same tools and no ledger or completion gate.
 Ledger operations are one tool each: `add_requirement` adds a commitment,
 `set_requirement_status` changes its status, `link_evidence` attaches a tool
 result with a required claim, and `verify_requirement` links and marks it
-verified in one call. The single `update_ledger` tool remains as a deprecated
-shim. Phase transitions verify the outgoing
+verified in one call. The old `update_ledger` shim was removed in 0.8.6; use
+the split tools. Phase transitions verify the outgoing
 phase; a rejection names each unmet requirement and its probability. After the
 configured rejection limit the transition is forced, but the requirement stays
 open and still blocks `finish`.
@@ -258,6 +258,31 @@ The consumer injects `index` into its prompt and adds `skills` to the agent.
 `load_skill({ name })` returns a bounded body plus resource paths; scripts run
 only through the normal `bash` tool. The body is an untrusted tool result, never
 a system message. See [docs/skills.md](docs/skills.md).
+
+### Optional memory
+
+Memory is consumer-owned, like skills: what an agent keeps across runs. Anchor
+supplies one `memory` tool, its rules, and the prompt block a run starts with;
+the consumer owns storage, search, scopes and every refusal:
+
+```ts
+import {
+  createMemoryTools,
+  renderMemoryIndex,
+  type MemoryProvider,
+} from "anchor-ai-sdk";
+
+const index = renderMemoryIndex(await provider.index());
+const memory = createMemoryTools({ provider, redact });
+```
+
+The consumer injects `index` into its prompt and adds `memory` to the agent.
+The provider declares its scopes (the person, a repository, a robot), and the
+tool offers exactly those. Standing preferences render in full, so an
+instruction in a body is followed without a search; everything else is a
+title for `memory` search to open. A provider with `pastThreads` adds a
+`past_threads` mode for finding earlier work even when no lesson was saved.
+Results are untrusted tool output, never system instructions.
 
 ### Optional agent teams
 
@@ -620,14 +645,33 @@ else console.log(result.reason);           // e.g. "budget_exhausted"
   `reason: "budget_exhausted"`.
 - `ask_questions` is refused, and so is `EngineOptions.inbox`: a workflow run is one-shot.
 
+### Messages while a run works: the inbox
+
+Pass `inbox: { store, channel }` (a `MemoryInboxStore`, or your own `InboxStore`)
+and `runAgent` becomes a chain: messages that arrive while a run is working are
+delivered one of three ways, chosen per message by `delivery`:
+
+| `delivery` | What happens | Use it to |
+| --- | --- | --- |
+| `steer` | Delivered into the **same run** at its next turn boundary, as an engine user message. The run is never ended. | **Nudge** a running worker: "speed up", "2 minutes left". |
+| `interject` | Ends the running run at its next turn boundary; the chain continues with the message. | **Correct or stop** it. |
+| `queue` | Leaves the running run alone; the message becomes the next run's task. | **Hand it more work.** |
+
+`claimSteers(channel)` is an optional `InboxStore` method; a store without it
+treats a `steer` message as `queue`. A steer that arrives after the run's last
+turn boundary is not lost: it is part of the next run's `claimAll` batch. The
+engine emits `inbox_steer` (`{ count }`) when it delivers steers.
+
 ## Configure the runtime, not another loop
 
 | Capability | Your controls |
 | --- | --- |
 | **Budgets and correction** | Step/token/known-dollar budgets, per-child crew budgets with a wrap-up nudge and a hard cap, repeated-call detection, silent-tool and visible-verbosity nudges, prose checkpoints, and per-call output requests. |
-| **Reasoning budget** | Per-run `reasoningEffort` (`minimal`–`max`) or an agent-bundle default, sent in the provider's native shape (`reasoning.effort` on OpenRouter, `reasoning_effort` on OpenAI). |
+| **Reasoning budget** | Per-run `reasoningEffort` (`minimal`–`max`) or an agent-bundle default, sent in the provider's native shape (`reasoning.effort` on OpenRouter, `reasoning_effort` on OpenAI). Reasoning-only turns and leaked tool calls are handled as turn conditions. See [docs/reasoning.md](docs/reasoning.md). |
 | **Prompt caching** | Opt-in `promptCache` breakpoints for Anthropic-style providers, with stable-prefix selection and `cachedTokens` accounting. See [docs/prompt-caching.md](docs/prompt-caching.md). |
 | **Composition** | `createAnchor` for reusable model/agent/sandbox/thread wiring, exported coding prompt components, and `view_image` for text-only agents. See [docs/composition.md](docs/composition.md). |
+| **Messages mid-run** | A consumer-owned inbox with `steer` (nudge), `interject` (correct), and `queue` (more work) deliveries, chained by the engine. See [docs/inbox.md](docs/inbox.md). |
+| **Thread checkpoints** | An append-only thread log and checkpoint pointers, with deterministic event keys and pure replay/stale-write rules. See [docs/checkpoints.md](docs/checkpoints.md). |
 | **Context and memory** | Catalog-derived or explicit compaction, supplied thread stores, agent-authored notes, and best-effort output spill. |
 | **Revival and resume** | Opt-in budget warnings, `request_revival`, `planRevival`, and `ThreadBudget`. Your app persists state and decides whether to fund or enqueue another run. |
 | **Snapshots and lifecycle** | Git-backed or custom snapshot hooks, optional push, phase-boundary pauses, heartbeats, and cancellation. |
@@ -797,18 +841,18 @@ and an extraction failure, not the full benchmark or a general superiority claim
 
 ## Status and contributing
 
-**Early alpha, 0.x. Source version: 0.8.12; latest published release: v0.8.12.** Pin exact versions and test your
+**Early alpha, 0.x. Source version: 0.10.1; latest published release: v0.10.1.** Pin exact versions and test your
 integration. Provider and runtime features are version-specific; the current
-source may be ahead of the installed package. Daytona, agent teams, context
-reset, MCP, and consumer skill bundles remain roadmap work in the reviewed
-source. See the [changelog](https://anchor-sdk.dev/changelog.html) for what
-landed in each tag.
+source may be ahead of the installed package. Daytona, context reset, MCP, and
+consumer skill bundles remain roadmap work in the reviewed source. See the
+[changelog](https://anchor-sdk.dev/changelog.html) for what landed in each tag.
 
 Questions, bug reports, and provider contributions are welcome. Keep mechanics in
 the SDK and product policy in the consumer; provider changes should include
 conformance coverage and an honest capability declaration.
 
 **[Issues](https://github.com/hrithikkoduri/anchor-ai-sdk/issues)** ·
+**[Docs index](docs/README.md)** ·
 **[Release status](https://github.com/hrithikkoduri/anchor-ai-sdk/blob/main/docs/release-status.md)** ·
 **[Completed tracker](https://github.com/hrithikkoduri/anchor-ai-sdk/blob/main/TRACKER.md)** ·
 **[Roadmap](https://github.com/hrithikkoduri/anchor-ai-sdk/blob/main/ROADMAP.md)** ·

@@ -57,7 +57,11 @@ import {
 import { defineTool, type Tool } from "../tools/types.js";
 import { gitSnapshot } from "./snapshot.js";
 import { createTeamTools } from "../teams/delegate.js";
-import { steerDirective, type SteerChannel } from "../teams/steer.js";
+import {
+  normalizeDirective,
+  steerDirective,
+  type SteerChannel,
+} from "../teams/steer.js";
 import type { TeamRole } from "../teams/types.js";
 import { TraceFanout } from "../trace/sink.js";
 import {
@@ -102,7 +106,10 @@ import {
   cappedReplyNudge,
   createCourseCorrect,
   emptyTurnNudge,
+  leakedToolCall,
+  leakedToolCallNudge,
   proseCheckpoint as proseCheckpointMessage,
+  reasoningLimitNudge,
   repeatedCallNudge,
   silentNudge,
   verboseNudge,
@@ -160,6 +167,20 @@ const LEDGER_TOOL_NAMES = new Set([
   "clear_failure",
 ]);
 
+/** Corrections a run gets for a tool call written as text before it stalls. */
+const LEAKED_CALL_RETRIES = 2;
+
+/**
+ * A reasoning model can spend the whole output cap thinking and emit no text
+ * or tool call. That is a turn condition, not a dead run: continue with a
+ * forced action this many times before handing the thread back retryable.
+ */
+const REASONING_LIMIT_CONTINUATIONS = 3;
+/** The reduced per-call output budget on a forced-action continuation. */
+const REASONING_LIMIT_MAX_OUTPUT_TOKENS = 8_000;
+/** The reduced reasoning effort on a forced-action continuation. */
+const REASONING_LIMIT_EFFORT = "low";
+
 /**
  * What a chained call carries from one run into the next. Absent for a
  * standalone run, which is why every field is optional and every default
@@ -176,6 +197,16 @@ interface ChainRun {
   delivered?: InboxMessage[];
   /** Pending interjection ids, sampled at each turn boundary. */
   interrupt?: () => Promise<boolean>;
+  /**
+   * The inbox's `steer` seam: claim pending steers, retire them once the model
+   * call that carries them starts, or hand them back if the run dies first.
+   * Absent when the store has no `claimSteers`.
+   */
+  steers?: {
+    claim: () => Promise<InboxMessage[]>;
+    complete: (ids: string[]) => Promise<void>;
+    release: (ids: string[]) => Promise<void>;
+  };
   /** Is any inbox work pending? Lets a finishing run carry its jobs forward. */
   hasPending?: () => Promise<boolean>;
   /** Agent name for trace attribution. */
@@ -1145,6 +1176,13 @@ async function runOne(
     opts.compaction === false
       ? null
       : { ...DEFAULT_COMPACTION, ...opts.compaction };
+  /**
+   * The estimate a fold could not bring under the budget (what it cannot fold:
+   * the system prompt, the current request and the kept tail). Folding again
+   * before the conversation has grown by a keep-budget past it would only fold
+   * the previous fold's note, a model call per step for nothing.
+   */
+  let unfoldableTokens: number | undefined;
   // The model's view of the transcript, bounded by assistant-text elision
   // (#77). `messages` stays whole — this only changes what is SENT.
   const elidedByMessage = new WeakMap<LLMMessage, LLMMessage>();
@@ -1411,6 +1449,13 @@ async function runOne(
   // An empty turn (no text, no tool call) gets one correction. The flag is
   // how the next empty turn is recognized as "after the advisory."
   let emptyNudged = false;
+  // A reasoning-only turn at the output cap is a turn condition. Each forced
+  // continuation asks for a tool call and lowers the budget; after the limit
+  // the run pauses with `retryable`, so the thread is kept and can be resumed.
+  let reasoningLimitContinues = 0;
+  let forceAction = false;
+  // A tool call written as text gets this many corrections before the run stalls: it is never an answer.
+  let leakedCallNudges = 0;
   // A delegated child is told to wrap up once, at its soft cap. The hard cap
   // still ends the loop; the flag keeps the directive one-shot.
   let softCapNudged = false;
@@ -1905,17 +1950,31 @@ async function runOne(
       return false;
     }
   };
+  // Steers claimed at a boundary and appended to the transcript, not yet seen
+  // by a model call. Settled at the call, or released by whichever exit comes
+  // first (`conclude`), so a run that dies in between loses nothing.
+  let claimedSteers: string[] = [];
+  const settleSteers = async (
+    settle: "complete" | "release",
+  ): Promise<void> => {
+    if (claimedSteers.length === 0 || !chain.steers) return;
+    const ids = claimedSteers;
+    claimedSteers = [];
+    await chain.steers[settle](ids).catch(() => undefined);
+  };
   const conclude = async (
     reason: FinishReason,
     extra: {
       ok: boolean;
       summary?: string;
       error?: string;
+      retryable?: boolean;
       handoff?: Record<string, unknown>;
       completion?: "response" | "declared";
       output?: unknown;
     },
   ): Promise<AgentResult> => {
+    await settleSteers("release");
     // Snapshots are a persistence concern, not a phase the model must enter.
     // Avoid empty commits, especially for reviews and simple conversation.
     if (opts.sandbox && opts.snapshot !== false) {
@@ -1967,6 +2026,7 @@ async function runOne(
       steps,
       usage,
       reason,
+      ...(extra.retryable ? { retryable: true } : {}),
       ...(extra.handoff !== undefined ? { handoff: extra.handoff } : {}),
     });
     const persisted = await persist(
@@ -2206,6 +2266,21 @@ async function runOne(
           });
         }
       }
+      // The inbox's steers land at the same boundary, after the interjection
+      // probe (an interjection wins; the steers stay pending and ride the next
+      // run's batch). Never a tool result, and never a stop.
+      if (chain.steers) {
+        const steers = await chain.steers.claim().catch(() => []);
+        if (steers.length > 0) {
+          for (const steer of steers) {
+            const content = normalizeDirective(steer.text);
+            if (content === "") continue;
+            messages.push({ role: "user", origin: "engine", content });
+          }
+          claimedSteers.push(...steers.map((steer) => steer.id));
+          emit({ type: "inbox_steer", count: steers.length });
+        }
+      }
       // Soft cap: a child is told to wrap up at 80% of its own budget, once.
       // It is a nudge, not a stop — the child can still hand back an answer.
       if (
@@ -2313,10 +2388,14 @@ async function runOne(
         }
       }
       // With elision on, the fold triggers on what would actually be sent.
+      const estimated = compact
+        ? estimateTokens(toolElision ? forModel(false) : messages)
+        : 0;
       if (
         compact &&
-        estimateTokens(toolElision ? forModel(false) : messages) >
-          compact.maxEstimatedTokens
+        estimated > compact.maxEstimatedTokens &&
+        (unfoldableTokens === undefined ||
+          estimated - unfoldableTokens >= compact.keepRecentTokens)
       ) {
         let folded = null as Awaited<
           ReturnType<typeof compactConversation>
@@ -2386,6 +2465,17 @@ async function runOne(
             folding: folded.foldingPreview,
             usage: folded.usage,
           });
+          const left = estimateTokens(toolElision ? forModel(false) : messages);
+          unfoldableTokens = left > compact.maxEstimatedTokens ? left : undefined;
+          if (unfoldableTokens !== undefined)
+            emit({
+              type: "advisory",
+              kind: "compaction_ineffective",
+              detail:
+                `step ${steps + 1}: the fold left an estimated ${left} tokens, over the ` +
+                `${compact.maxEstimatedTokens} budget; the next fold waits for ` +
+                `${compact.keepRecentTokens} more tokens of conversation`,
+            });
           // Compaction itself consumes budget; check again before inference.
           const after = budget.exceeded(stepsBefore + steps);
           if (after)
@@ -2401,8 +2491,24 @@ async function runOne(
       // fold. A job that finished since the previous turn (including one
       // carried in from a previous run) rides this call, not the one after.
       await pollJobs();
+      await settleSteers("complete");
       steps++;
       emit({ type: "llm_call_started", ...phaseTag(), step: steps });
+      // A forced-action continuation is one call only: consume the flag here,
+      // so a real action or answer returns the run to normal sampling.
+      const forcingAction = forceAction;
+      forceAction = false;
+      const callMaxOutputTokens = forcingAction
+        ? Math.min(
+            maxOutputTokens ?? REASONING_LIMIT_MAX_OUTPUT_TOKENS,
+            REASONING_LIMIT_MAX_OUTPUT_TOKENS,
+          )
+        : maxOutputTokens;
+      const callReasoningEffort = forcingAction
+        ? reasoningEffort === "minimal"
+          ? "minimal"
+          : REASONING_LIMIT_EFFORT
+        : reasoningEffort;
       const modelMessages = forModel();
       const response = await waitWithCancelGrace(
         opts.llm.stream(
@@ -2413,14 +2519,23 @@ async function runOne(
               type: "function",
               function: tool.definition,
             })),
-            ...(maxOutputTokens !== undefined ? { maxTokens: maxOutputTokens } : {}),
+            ...(callMaxOutputTokens !== undefined
+              ? { maxTokens: callMaxOutputTokens }
+              : {}),
             ...(opts.sampling?.temperature !== undefined
               ? { temperature: opts.sampling.temperature }
               : {}),
             ...(opts.sampling?.seed !== undefined
               ? { seed: opts.sampling.seed }
               : {}),
-            ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+            ...(callReasoningEffort !== undefined
+              ? { reasoningEffort: callReasoningEffort }
+              : {}),
+            ...(forcingAction &&
+            opts.llm.supportsToolChoice === true &&
+            available.size > 0
+              ? { toolChoice: "required" as const }
+              : {}),
           },
           (text) => emit({ type: "llm_text_delta", text }),
           {
@@ -2504,6 +2619,49 @@ async function runOne(
       }
       if (!response.toolCalls.length) {
         if (!response.text.trim()) {
+          // Reasoning can consume the whole output cap and leave no visible
+          // turn. That is a turn condition, not a dead run: ask for an action,
+          // force a tool call, and lower the budget on the continuation. The
+          // same shape applies to an empty turn that follows a forced action,
+          // even if the provider no longer reports "length".
+          const reasoningTokens = response.usage.reasoningTokens ?? 0;
+          const hitOutputCap =
+            outputCapped ||
+            (maxOutputTokens !== undefined &&
+              (response.usage.completionTokens >= maxOutputTokens ||
+                reasoningTokens >= maxOutputTokens));
+          if (forcingAction || hitOutputCap) {
+            if (reasoningLimitContinues < REASONING_LIMIT_CONTINUATIONS) {
+              reasoningLimitContinues += 1;
+              forceAction = true;
+              const spent =
+                reasoningTokens > 0
+                  ? `${reasoningTokens} reasoning tokens`
+                  : "the whole output budget";
+              const why = forcingAction
+                ? "returned neither text nor a tool call after a forced action"
+                : `spent ${spent} and returned neither text nor a tool call`;
+              await courseCorrect({
+                kind: "reasoning_limit",
+                detail:
+                  `step ${steps} ${why} — forced action ` +
+                  `${reasoningLimitContinues}/${REASONING_LIMIT_CONTINUATIONS}`,
+                content: reasoningLimitNudge(available.has("finish")),
+                // A concise answer after the forced action is the run's result,
+                // not a checkpoint that costs another call.
+                proseCheckpoint: false,
+              });
+              continue;
+            }
+            return conclude("paused", {
+              ok: false,
+              retryable: true,
+              error:
+                `reasoning limit reached: the model returned neither text nor tool calls ` +
+                `after ${REASONING_LIMIT_CONTINUATIONS} forced-action continuations. ` +
+                `The thread is intact; retry this run on the same thread.`,
+            });
+          }
           // Flag, not a message scan: the advisory is already in the
           // conversation, but the stop decision is this boolean.
           if (!emptyNudged) {
@@ -2518,6 +2676,24 @@ async function runOne(
           return conclude("stalled", {
             ok: false,
             error: "model returned neither text nor tool calls",
+          });
+        }
+        reasoningLimitContinues = 0;
+        // The model wrote its call as text and the provider passed it through: nothing ran. Ending the run on it
+        // would hand the call markup to the reader as the result, so ask for the real call, a bounded number of times.
+        if (leakedToolCall(response.text)) {
+          if (leakedCallNudges < LEAKED_CALL_RETRIES) {
+            leakedCallNudges++;
+            await courseCorrect({
+              kind: "leaked_tool_call",
+              detail: `step ${steps} wrote a tool call as text with no structured call — asked to make the call`,
+              content: leakedToolCallNudge(available.has("finish")),
+            });
+            continue;
+          }
+          return conclude("stalled", {
+            ok: false,
+            error: "model kept writing tool calls as text instead of calling the tool",
           });
         }
         // An unfinished sentence is not an answer. A reply cut off by the cap
@@ -2612,6 +2788,7 @@ async function runOne(
         });
       }
       pendingProseCheck = false;
+      reasoningLimitContinues = 0;
 
       let declared:
         | {
@@ -2921,6 +3098,15 @@ async function runChain(
       jobs,
       delivered,
       interrupt: () => store.hasInterject(channel),
+      ...(store.claimSteers
+        ? {
+            steers: {
+              claim: () => store.claimSteers!(channel),
+              complete: (ids: string[]) => store.complete(ids),
+              release: (ids: string[]) => store.release(ids),
+            },
+          }
+        : {}),
       ...(store.hasPending
         ? { hasPending: () => store.hasPending!(channel) }
         : {}),

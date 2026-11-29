@@ -10,12 +10,16 @@ import {
   type OpenAICompatibleOptions,
 } from "./openai-compatible.js";
 import type { LLMClient } from "./types.js";
+import { AnthropicClient } from "./anthropic.js";
+import { isAnthropicBaseUrl } from "./anthropic-wire.js";
 
 export * from "./types.js";
 export * from "./structured.js";
 export * from "./catalog.js";
-export { OpenAICompatibleClient, LLMApiError } from "./openai-compatible.js";
+export { OpenAICompatibleClient, LLMApiError, StreamDroppedError } from "./openai-compatible.js";
 export type { OpenAICompatibleOptions } from "./openai-compatible.js";
+export { AnthropicClient, type AnthropicClientOptions } from "./anthropic.js";
+export { anthropicPrice, isAnthropicBaseUrl, type AnthropicPrice } from "./anthropic-wire.js";
 
 export interface LLMOptions {
   baseUrl: string;
@@ -35,6 +39,8 @@ export interface LLMOptions {
   reasoningFormat?: OpenAICompatibleOptions["reasoningFormat"];
   /** Replay reasoning during tool loops; default `false` (off). */
   reasoningPassback?: OpenAICompatibleOptions["reasoningPassback"];
+  /** Whether the gateway accepts `tool_choice`; default `true`. */
+  supportsToolChoice?: OpenAICompatibleOptions["supportsToolChoice"];
 }
 
 export function createLLMClient(opts: LLMOptions): LLMClient {
@@ -45,6 +51,20 @@ export function createLLMClient(opts: LLMOptions): LLMClient {
   }
   if (!opts.model) {
     throw new Error("LLM_MODEL is not set — e.g. deepseek/deepseek-v4.1-flash");
+  }
+  // Anthropic's own endpoint gets the native client: caching, effort and
+  // thinking only work there.
+  if (isAnthropicBaseUrl(opts.baseUrl)) {
+    return new AnthropicClient({
+      baseUrl: opts.baseUrl,
+      apiKey: opts.apiKey,
+      model: opts.model,
+      ...(opts.promptCache !== undefined ? { promptCache: opts.promptCache } : {}),
+      ...(opts.reasoningEffort !== undefined ? { reasoningEffort: opts.reasoningEffort } : {}),
+      ...(opts.priceInPerMTok !== undefined ? { priceInPerMTok: opts.priceInPerMTok } : {}),
+      ...(opts.priceOutPerMTok !== undefined ? { priceOutPerMTok: opts.priceOutPerMTok } : {}),
+      ...(opts.priceCacheReadPerMTok !== undefined ? { priceCacheReadPerMTok: opts.priceCacheReadPerMTok } : {}),
+    });
   }
   return new OpenAICompatibleClient({
     baseUrl: opts.baseUrl,
@@ -58,5 +78,6 @@ export function createLLMClient(opts: LLMOptions): LLMClient {
     reasoningEffort: opts.reasoningEffort,
     reasoningFormat: opts.reasoningFormat,
     reasoningPassback: opts.reasoningPassback,
+    supportsToolChoice: opts.supportsToolChoice,
   });
 }
