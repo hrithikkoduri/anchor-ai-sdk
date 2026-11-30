@@ -148,3 +148,13 @@ describe("the wire", () => {
     ]);
   });
 });
+
+describe("a deferred name the run claims for its own tool", () => {
+  it("sends the run's tool as core and never loads the deferred one over it", async () => {
+    ran.length = 0;
+    const own = tool("web_search", "The run's own web search.");
+    const llm = scripted([call("web_search"), { text: "done" }]);
+    await runAgent(userTurn("go"), { llm, strategy, tools: [core, own], deferredTools: deferred, intrinsics: { finish: false } });
+    expect(names(llm.seen[0])).toEqual(["read_file", "web_search", TOOL_SEARCH, "write_report-", "app-"]);
+  });
+});

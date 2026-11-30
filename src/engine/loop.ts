@@ -387,7 +387,8 @@ async function runOne(
   const loadedDeferred = new Set<string>();
   const loadDeferred = (name: string) => {
     const tool = deferred.get(name);
-    if (!tool || loadedDeferred.has(name)) return;
+    // A name the run has since given its own tool (a team's steer_worker) is not loaded over it.
+    if (!tool || loadedDeferred.has(name) || available.has(name)) return;
     loadedDeferred.add(name);
     available.set(name, tool);
   };
@@ -403,12 +404,17 @@ async function runOne(
       }),
     );
   }
+  /** A deferred tool still stands for its name unless the run later installed its own tool under it. */
+  const isDeferred = (tool: Tool) => {
+    const name = tool.definition.name;
+    return deferred.get(name) === tool || (deferred.has(name) && !available.has(name));
+  };
   /** What the model is sent: the core and loaded tools, then every deferred one, flagged, in a fixed order. */
   const requestTools = (): LLMToolDef[] => [
     ...[...available.values()]
-      .filter((tool) => !deferred.has(tool.definition.name))
+      .filter((tool) => deferred.get(tool.definition.name) !== tool)
       .map((tool) => ({ type: "function" as const, function: tool.definition })),
-    ...deferredTools.map((tool) => ({
+    ...deferredTools.filter(isDeferred).map((tool) => ({
       type: "function" as const,
       function: tool.definition,
       deferLoading: true,
