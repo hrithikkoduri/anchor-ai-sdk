@@ -24,11 +24,16 @@ export type ToolSearchFn = (
 /** How many tools one search loads when the caller does not say. */
 export const TOOL_SEARCH_LIMIT = 3;
 
+/** Words that say nothing about which tool is meant. */
+const STOP_WORDS = new Set(
+  "a an and are as at be by can do does for from has have how i in into is it its me my of on or that the this to up use was what when where which with you your".split(" "),
+);
+
 const words = (text: string): string[] =>
   text
     .toLowerCase()
     .split(/[^a-z0-9]+/)
-    .filter((word) => word.length > 1);
+    .filter((word) => word.length > 1 && !STOP_WORDS.has(word));
 
 /**
  * Keyword ranking over name and description (BM25 without the length

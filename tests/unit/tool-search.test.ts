@@ -38,6 +38,8 @@ describe("keywordToolSearch", () => {
     expect(keywordToolSearch("open the app and click signup", defs, 3)[0]).toBe("app");
     expect(keywordToolSearch("report", defs, 3)).toEqual(["write_report"]);
     expect(keywordToolSearch("nothing relevant here zzz", defs, 3)).toEqual([]);
+    // Filler words match nothing: "the" is in every description.
+    expect(keywordToolSearch("does the", defs, 3)).toEqual([]);
   });
 });
 
