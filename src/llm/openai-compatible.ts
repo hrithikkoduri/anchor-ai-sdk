@@ -380,7 +380,11 @@ export class OpenAICompatibleClient implements LLMClient {
     // OpenRouter bills per request and can report the real cost in the usage
     // block; ask for it so accounting needs no price table.
     if (this.opts.includeUsageCost) body.usage = { include: true };
-    if (req.tools && req.tools.length > 0) body.tools = req.tools;
+    // A deferred tool is sent only once the run has loaded it; the flags are the engine's, not the API's.
+    const tools = (req.tools ?? [])
+      .filter((tool) => !tool.deferLoading || tool.loaded)
+      .map((tool) => ({ type: tool.type, function: tool.function }));
+    if (tools.length > 0) body.tools = tools;
     if (req.toolChoice !== undefined) body.tool_choice = req.toolChoice;
     if (req.responseFormat) {
       body.response_format =

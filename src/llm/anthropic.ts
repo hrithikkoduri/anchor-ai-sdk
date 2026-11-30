@@ -93,7 +93,7 @@ export class AnthropicClient implements LLMClient {
 
   private params(req: LLMRequest) {
     const { system, messages } = toWire(req.messages, req.cacheBreakpoints ?? [0], cacheControlFor(this.opts.promptCache));
-    const tools = toWireTools(req.tools);
+    const tools = toWireTools(req.tools, req.messages);
     const toolChoice = toolChoiceFor(req.toolChoice);
     const effort = effortFor(req.reasoningEffort ?? this.opts.reasoningEffort);
     const format =

@@ -44,6 +44,12 @@ export interface LLMMessage {
   /** tool messages only — which call this result answers */
   tool_call_id?: string;
   /**
+   * Tool messages only: the deferred tools this result loaded (a
+   * `tool_search` result). Anthropic receives them as `tool_reference`
+   * blocks; other providers ignore them.
+   */
+  toolReferences?: string[];
+  /**
    * Assistant messages only: the model's reasoning for this turn, kept so a
    * tool loop can replay it. Set only when the client's `reasoningPassback`
    * is on, sent only by such a client, and never persisted to a thread.
@@ -61,6 +67,14 @@ export interface LLMToolDef {
     description: string;
     parameters: Record<string, unknown>;
   };
+  /**
+   * A deferred tool: not in the model's context until a `tool_search` result
+   * references it. Anthropic sends it with `defer_loading`; an
+   * OpenAI-compatible client sends it only once `loaded`.
+   */
+  deferLoading?: boolean;
+  /** For a deferred tool: whether this run has loaded it. */
+  loaded?: boolean;
 }
 
 export interface LLMUsage {
