@@ -117,10 +117,8 @@ describe("the wire", () => {
       {
         type: "tool_result",
         tool_use_id: "t1",
-        content: [
-          { type: "text", text: "Loaded app" },
-          { type: "tool_reference", tool_name: "app" },
-        ],
+        // References only: the API refuses a tool_result that mixes them with text.
+        content: [{ type: "tool_reference", tool_name: "app" }],
       },
     ]);
   });
