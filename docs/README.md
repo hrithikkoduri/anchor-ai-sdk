@@ -12,6 +12,7 @@ consumers own.
 | Reasoning and tool-call guardrails | [reasoning.md](reasoning.md) |
 | Composition helpers | [composition.md](composition.md) |
 | Skills | [skills.md](skills.md) |
+| Tool search | [tool-search.md](tool-search.md) |
 | LSP tools | [lsp.md](lsp.md) |
 | Prompt caching | [prompt-caching.md](prompt-caching.md) |
 | Sandbox image publishing | [sandbox-image-publishing.md](sandbox-image-publishing.md) |
