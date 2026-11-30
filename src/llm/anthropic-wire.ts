@@ -112,11 +112,9 @@ export function toWire(
       );
     } else if (m.role === "tool") {
       // A tool_search result names what it loaded; the API expands each reference into that tool's definition.
+      // The API refuses a result that mixes references with other content, so the result's text stays out.
       const content = m.toolReferences?.length
-        ? [
-            { type: "text" as const, text: m.content || "(no output)" },
-            ...m.toolReferences.map((name) => ({ type: "tool_reference" as const, tool_name: name })),
-          ]
+        ? m.toolReferences.map((name) => ({ type: "tool_reference" as const, tool_name: name }))
         : m.content || "(no output)";
       push("user", [{ type: "tool_result", tool_use_id: m.tool_call_id ?? "", content }], index);
     } else {
