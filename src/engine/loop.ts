@@ -1181,6 +1181,11 @@ async function runOne(
       stability: "stable",
     },
     {
+      id: "agent-turn",
+      text: strategy.turnContext?.({ context }),
+      stability: "turn",
+    },
+    {
       id: "ledger",
       text: ledger
         ? [
