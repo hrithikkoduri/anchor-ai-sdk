@@ -10,6 +10,7 @@
  * same `strategy` + `tools` options it always took, and explicit options win
  * per-field. Custom agents are just objects built from the same primitives.
  */
+import type { ToolSearchFn } from "../engine/tool-search.js";
 import type { BudgetLimits } from "../engine/budgets.js";
 import type { AgentStrategy } from "../engine/strategy.js";
 import type { GuardrailConfig } from "../engine/types.js";
@@ -24,6 +25,13 @@ export interface Agent {
   strategy: AgentStrategy;
   /** Capabilities the run may call — a curated subset of the tool registry. */
   tools: Tool[];
+  /**
+   * Tools the run may call but the model sees only after loading them with
+   * `tool_search` (the engine adds it when this is non-empty).
+   */
+  deferredTools?: Tool[];
+  /** How `tool_search` ranks `deferredTools`; keyword ranking when absent. */
+  toolSearch?: ToolSearchFn;
   /**
    * Per-call output cap this bundle suggests (see `EngineOptions.maxOutputTokens`).
    * An explicit engine option wins; absent, the engine default applies.

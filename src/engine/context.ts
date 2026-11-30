@@ -39,8 +39,14 @@ export function assistantMessage(
 export function toolResultMessage(
   toolCallId: string,
   content: string,
+  toolReferences?: string[],
 ): LLMMessage {
-  return { role: "tool", tool_call_id: toolCallId, content };
+  return {
+    role: "tool",
+    tool_call_id: toolCallId,
+    content,
+    ...(toolReferences?.length ? { toolReferences } : {}),
+  };
 }
 
 export function userMessage(

@@ -282,7 +282,15 @@ export function createTeamTools(options: DelegateToolOptions): TeamTools {
         const sandbox = place?.sandbox ?? parent.sandbox;
         const childOpts: EngineOptions = {
           llm: member.llm ?? parent.llm,
-          agent: { ...member.agent, tools, strategy },
+          agent: {
+            ...member.agent,
+            tools,
+            strategy,
+            // A read-only member's deferred tools are held to the same rule as its core.
+            ...(readOnly && member.agent.deferredTools
+              ? { deferredTools: member.agent.deferredTools.filter((tool) => tool.readOnly === true || tool.definition.name === "run_tests") }
+              : {}),
+          },
           ...(sandbox ? { sandbox } : {}),
           ...(repos ? { repos } : {}),
           ...(parent.backgroundAfterSecs !== undefined ? { backgroundAfterSecs: parent.backgroundAfterSecs } : {}),
