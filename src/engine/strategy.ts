@@ -28,4 +28,14 @@ export interface AgentStrategy {
     context?: string;
     summary?: string;
   }): string;
+  /**
+   * What this run observed that changes from one run to the next (the
+   * workspace's state, who is busy, a clock). Rendered after the conversation
+   * as turn-scoped state, never in the system message, so it does not break
+   * the cached prefix of the system prompt and history. Not saved with the
+   * thread and not part of the user's request. `context` is
+   * `prepareContext`'s result (or the input's), the same value
+   * `systemPrompt` receives.
+   */
+  turnContext?(args: { context?: string }): string | undefined;
 }

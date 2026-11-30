@@ -107,4 +107,48 @@ describe("prompt blocks", () => {
     expect(first[firstTurn]?.content).toContain("Ship the change");
     expect(second[secondTurn]?.content).toContain("Ship the change");
   });
+
+  it("sends an agent's turn context after the history, never in the system message or the saved thread", async () => {
+    const seen: LLMRequest[] = [];
+    const llm: LLMClient = {
+      model: "fake",
+      complete: async () => response("done"),
+      stream: async (request, onDelta) => {
+        seen.push(request);
+        onDelta("done");
+        return response("done");
+      },
+    };
+    let minutes = 1;
+    const observing: Agent = {
+      ...agent,
+      strategy: {
+        ...agent.strategy,
+        prepareContext: async () => "map: 2 changed files",
+        systemPrompt: () => "STABLE SYSTEM",
+        turnContext: ({ context }) => `Crew busy for ${minutes} min. ${context}`,
+      },
+    };
+    const store = new MemoryThreadStore();
+    await runAgent(userTurn("First ask"), { llm, agent: observing, thread: { store, id: "t2" } });
+    minutes = 7;
+    await runAgent(userTurn("Second ask"), { llm, agent: observing, thread: { store, id: "t2" } });
+
+    const [first, second] = [seen[0]!.messages, seen[1]!.messages];
+    expect(second[0]).toEqual(first[0]);
+    expect(first[0]?.content).not.toContain("Crew busy");
+    // Everything the first run sent before its turn context is the second run's prefix.
+    const firstTurn = first.findIndex((m) => m.content?.includes("Crew busy for 1 min"));
+    expect(firstTurn).toBe(first.length - 2);
+    expect(first[firstTurn]?.content).toContain("map: 2 changed files");
+    expect(second.slice(0, firstTurn)).toEqual(first.slice(0, firstTurn));
+    // The first run's request is history now, right after the system message, with no turn context saved beside it.
+    expect(second[1]).toEqual(first.at(-1));
+    expect(second[2]).toMatchObject({ role: "assistant", content: "done" });
+    expect(second.at(-2)?.content).toContain("Crew busy for 7 min");
+    expect(second.at(-1)).toMatchObject({ role: "user", content: "Second ask" });
+    expect(second.filter((m) => m.content?.includes("Crew busy"))).toHaveLength(1);
+    const saved = await store.load("t2");
+    expect(JSON.stringify(saved)).not.toContain("Crew busy");
+  });
 });

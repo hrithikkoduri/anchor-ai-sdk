@@ -76,6 +76,11 @@ history; it is negligible for short prompts.
 
 - Put stable content first: system prompt, tool schemas, repository context.
 - Keep dynamic content last: ledger changes, phase, current observations.
+- An agent's own per-run observations (who is busy, the workspace's state, a
+  clock) go in `strategy.turnContext`, not `systemPrompt`: it is rendered with
+  the turn-scoped blocks after the conversation, is not saved with the thread,
+  and is not part of the user's request. Anything in `systemPrompt` that changes
+  between runs misses the cache for the whole history behind it.
 - Reuse the same prefix for the cache to hit; a small edit before the marker
   invalidates it.
 - Respect provider minimums and TTL. Providers often require a minimum cacheable
