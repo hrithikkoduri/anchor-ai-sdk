@@ -325,7 +325,14 @@ export async function dispatchToolCalls(
       contentChars: result.content.length,
       meta: result.meta,
     });
-    messages.push(toolResultMessage(call.id, result.content));
+    const references = result.meta?.toolReferences;
+    messages.push(
+      toolResultMessage(
+        call.id,
+        result.content,
+        Array.isArray(references) ? references.map(String) : undefined,
+      ),
+    );
     emitBackground(call.name, call.id, result);
     // The tool told the model "moved to the background"; the engine now owns
     // the result and will poll it at every turn boundary.

@@ -4,7 +4,8 @@
  * completion claim, or permission to publish. Phases are agent-controlled
  * descriptions of the approach, not a second gated execution engine.
  */
-import type { LLMMessage, LLMToolCall } from "../llm/types.js";
+import { createToolSearchTool, loadedInHistory, TOOL_SEARCH } from "./tool-search.js";
+import type { LLMMessage, LLMToolCall, LLMToolDef } from "../llm/types.js";
 import type { ToolResult } from "../tools/types.js";
 import { createFinishTool } from "../tools/finish.js";
 import { toolVerb } from "../tools/activity.js";
@@ -377,6 +378,49 @@ async function runOne(
   }
   const tools = opts.tools ?? opts.agent?.tools ?? [];
   const available = new Map(tools.map((tool) => [tool.definition.name, tool]));
+  // Deferred tools: callable, but sent to the model only once tool_search
+  // loads them (tool-search.ts). A name the core already has is not deferred.
+  const deferredTools = (opts.deferredTools ?? opts.agent?.deferredTools ?? []).filter(
+    (tool) => !available.has(tool.definition.name),
+  );
+  const deferred = new Map(deferredTools.map((tool) => [tool.definition.name, tool]));
+  const loadedDeferred = new Set<string>();
+  const loadDeferred = (name: string) => {
+    const tool = deferred.get(name);
+    // A name the run has since given its own tool (a team's steer_worker) is not loaded over it.
+    if (!tool || loadedDeferred.has(name) || available.has(name)) return;
+    loadedDeferred.add(name);
+    available.set(name, tool);
+  };
+  if (deferred.size > 0) {
+    const search = opts.toolSearch ?? opts.agent?.toolSearch;
+    available.set(
+      TOOL_SEARCH,
+      createToolSearchTool({
+        deferred: deferredTools,
+        isLoaded: (name) => loadedDeferred.has(name),
+        load: loadDeferred,
+        ...(search ? { search } : {}),
+      }),
+    );
+  }
+  /** A deferred tool still stands for its name unless the run later installed its own tool under it. */
+  const isDeferred = (tool: Tool) => {
+    const name = tool.definition.name;
+    return deferred.get(name) === tool || (deferred.has(name) && !available.has(name));
+  };
+  /** What the model is sent: the core and loaded tools, then every deferred one, flagged, in a fixed order. */
+  const requestTools = (): LLMToolDef[] => [
+    ...[...available.values()]
+      .filter((tool) => deferred.get(tool.definition.name) !== tool)
+      .map((tool) => ({ type: "function" as const, function: tool.definition })),
+    ...deferredTools.filter(isDeferred).map((tool) => ({
+      type: "function" as const,
+      function: tool.definition,
+      deferLoading: true,
+      loaded: loadedDeferred.has(tool.definition.name),
+    })),
+  ];
   /** The context every tool gets — including the host's background policy. */
   const toolContext = {
     sandbox: opts.sandbox,
@@ -1172,6 +1216,9 @@ async function runOne(
     ...conversationHistory(prior?.messages ?? []),
     ...currentRequests,
   ];
+  // A resumed conversation keeps the tools it had loaded.
+  for (const name of loadedInHistory(messages, new Set(deferred.keys())))
+    loadDeferred(name);
   const compact =
     opts.compaction === false
       ? null
@@ -2183,7 +2230,8 @@ async function runOne(
       outcomes = await reconcilePendingOperations({
         store: operations.store,
         scope: operationScope,
-        tools: [...available.values()],
+        // A deferred tool's pending operation is reconciled whether or not it is loaded.
+        tools: [...available.values(), ...deferredTools.filter((tool) => !loadedDeferred.has(tool.definition.name))],
         context: toolContext,
       });
     } catch (err) {
@@ -2515,10 +2563,7 @@ async function runOne(
           {
             messages: modelMessages,
             cacheBreakpoints: cacheBreakpointsFor(modelMessages),
-            tools: [...available.values()].map((tool) => ({
-              type: "function",
-              function: tool.definition,
-            })),
+            tools: requestTools(),
             ...(callMaxOutputTokens !== undefined
               ? { maxTokens: callMaxOutputTokens }
               : {}),
@@ -2798,6 +2843,8 @@ async function runOne(
           }
         | undefined;
       let runaway = false;
+      // A deferred tool called without a search is loaded, not refused.
+      for (const call of response.toolCalls) loadDeferred(call.name);
       const dispatched = await waitWithCancelGrace(
         dispatchToolCalls({
           calls: response.toolCalls,

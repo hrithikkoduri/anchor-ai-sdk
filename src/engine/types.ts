@@ -1,3 +1,4 @@
+import type { ToolSearchFn } from "./tool-search.js";
 import type { Agent } from "../agents/types.js";
 import type {
   ImageAttachment,
@@ -117,6 +118,10 @@ export interface EngineOptions {
   strategy?: AgentStrategy;
   sandbox?: Sandbox;
   tools?: Tool[];
+  /** Overrides `agent.deferredTools`: tools loaded on demand through `tool_search`. */
+  deferredTools?: Tool[];
+  /** Overrides `agent.toolSearch`. */
+  toolSearch?: ToolSearchFn;
   /** Peer repositories inside the sandbox workspace. Absent = one root repo. */
   repos?: RepoRef[];
   /** Named worker/evaluator roster available to the leader's delegate tool. */

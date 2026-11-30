@@ -111,7 +111,14 @@ export function toWire(
         index,
       );
     } else if (m.role === "tool") {
-      push("user", [{ type: "tool_result", tool_use_id: m.tool_call_id ?? "", content: m.content || "(no output)" }], index);
+      // A tool_search result names what it loaded; the API expands each reference into that tool's definition.
+      const content = m.toolReferences?.length
+        ? [
+            { type: "text" as const, text: m.content || "(no output)" },
+            ...m.toolReferences.map((name) => ({ type: "tool_reference" as const, tool_name: name })),
+          ]
+        : m.content || "(no output)";
+      push("user", [{ type: "tool_result", tool_use_id: m.tool_call_id ?? "", content }], index);
     } else {
       push(
         "user",
@@ -135,14 +142,22 @@ export function toWire(
   return { system, messages: out };
 }
 
-export const toWireTools = (tools: LLMRequest["tools"]): WireTool[] | undefined =>
-  tools?.length
-    ? tools.map((tool) => ({
-        name: tool.function.name,
-        description: tool.function.description,
-        input_schema: tool.function.parameters as WireTool["input_schema"],
-      }))
-    : undefined;
+/**
+ * The request's tools. A deferred tool goes with `defer_loading`, outside the
+ * cached prefix, and loads through a `tool_reference` in the conversation.
+ * One the run loaded whose reference is no longer in the messages sent (the
+ * result was compacted away) goes as an ordinary tool, so the model keeps it.
+ */
+export const toWireTools = (tools: LLMRequest["tools"], messages: readonly LLMMessage[] = []): WireTool[] | undefined => {
+  if (!tools?.length) return undefined;
+  const referenced = new Set(messages.flatMap((message) => message.toolReferences ?? []));
+  return tools.map((tool) => ({
+    name: tool.function.name,
+    description: tool.function.description,
+    input_schema: tool.function.parameters as WireTool["input_schema"],
+    ...(tool.deferLoading && !(tool.loaded && !referenced.has(tool.function.name)) ? { defer_loading: true } : {}),
+  }));
+};
 
 /** Forcing a tool is a 400 on the 5.x models; `required` becomes `auto` and the prompt carries the instruction. */
 export function toolChoiceFor(choice: LLMRequest["toolChoice"]): Anthropic.Beta.Messages.BetaToolChoice | undefined {
