@@ -74,8 +74,9 @@ export interface OpenAICompatibleOptions {
   /**
    * Replay each assistant turn's reasoning on later requests in the tool
    * loop: `"deepseek"` sends `reasoning_content`, `"openrouter"` sends
-   * `reasoning_details` (falling back to `reasoning` text). Default `false`:
-   * nothing is sent and the request body is unchanged.
+   * `reasoning_details` (falling back to `reasoning` text), `"gemini"` signs
+   * tool calls. Default: `"gemini"` on Google's Gemini endpoint, else `false`
+   * (nothing is sent and the request body is unchanged).
    */
   reasoningPassback?: ReasoningPassback;
   /**
@@ -133,9 +134,12 @@ interface ChatChunk {
       reasoning_content?: unknown;
       reasoning_details?: ReasoningDetailChunk[];
       tool_calls?: Array<{
+        /** Gemini leaves it out: each call arrives whole, with its own id. */
         index?: number;
         id?: string;
         function?: { name?: string; arguments?: string };
+        /** Gemini: `{ google: { thought_signature } }`, owed back on the next request. */
+        extra_content?: Record<string, unknown>;
       }>;
     };
     finish_reason?: string | null;
@@ -165,7 +169,9 @@ interface StreamState {
   reasoning: string;
   /** Only collected when the client replays them (`"openrouter"`). */
   reasoningDetails?: ReasoningDetailChunk[];
-  toolCalls: Map<number, { id: string; name: string; arguments: string }>;
+  toolCalls: Map<number, { id: string; name: string; arguments: string; extraContent?: Record<string, unknown> }>;
+  /** The index the last unindexed call fragment went to. */
+  lastIndex: number;
   usage?: NonNullable<ChatChunk["usage"]>;
   model?: string;
   provider?: string;
@@ -250,6 +256,39 @@ function mergeReasoningDetails(
   }
 }
 
+/** Google's OpenAI-compatible Gemini endpoint. */
+export const isGeminiBaseUrl = (baseUrl: string): boolean => /generativelanguage\.googleapis\.com/.test(baseUrl);
+
+/**
+ * Google's documented placeholder for a function call Gemini did not make (an
+ * earlier model's, in a thread that moved to Gemini): Gemini requires a
+ * signature on the first call of each step, and accepts this one there.
+ */
+export const GEMINI_PLACEHOLDER_SIGNATURE = "skip_thought_signature_validator";
+
+/**
+ * What goes back with a tool call: its own `extra_content` always (only the
+ * provider that sent it sends one), else, for Gemini, the placeholder on the
+ * step's first call.
+ */
+function extraContentFor(
+  call: LLMToolCall,
+  position: number,
+  passback: ReasoningPassback,
+): Record<string, unknown> | undefined {
+  if (call.extraContent) return call.extraContent;
+  if (passback === "gemini" && position === 0)
+    return { google: { thought_signature: GEMINI_PLACEHOLDER_SIGNATURE } };
+  return undefined;
+}
+
+/** The slot of a call fragment that came without an index: the last call's, unless its id says it is a new call. */
+function unindexedSlot(state: StreamState, id: string | undefined): number {
+  const last = state.toolCalls.get(state.lastIndex);
+  if (!last) return state.lastIndex;
+  return id && last.id !== "" && id !== last.id ? state.toolCalls.size : state.lastIndex;
+}
+
 function reasoningFields(
   message: LLMMessage,
   passback: ReasoningPassback,
@@ -288,11 +327,15 @@ function toWireMessages(
           : (m.content ?? ""),
       };
       if (m.tool_calls && m.tool_calls.length > 0) {
-        out.tool_calls = m.tool_calls.map((tc) => ({
-          id: tc.id,
-          type: "function",
-          function: { name: tc.name, arguments: tc.arguments },
-        }));
+        out.tool_calls = m.tool_calls.map((tc, position) => {
+          const extra = extraContentFor(tc, position, passback);
+          return {
+            id: tc.id,
+            type: "function",
+            function: { name: tc.name, arguments: tc.arguments },
+            ...(extra ? { extra_content: extra } : {}),
+          };
+        });
       }
       Object.assign(out, reasoningFields(m, passback));
       return out;
@@ -341,7 +384,8 @@ export class OpenAICompatibleClient implements LLMClient {
 
   constructor(private readonly opts: OpenAICompatibleOptions) {
     this.model = opts.model;
-    this.reasoningPassback = opts.reasoningPassback ?? false;
+    // Gemini's own endpoint owes its tool calls' signatures back: on by default there.
+    this.reasoningPassback = opts.reasoningPassback ?? (isGeminiBaseUrl(opts.baseUrl) ? "gemini" : false);
     this.supportsToolChoice = opts.supportsToolChoice ?? true;
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.maxRetries = opts.maxRetries ?? 3;
@@ -502,6 +546,7 @@ export class OpenAICompatibleClient implements LLMClient {
       text: "",
       reasoning: "",
       toolCalls: new Map(),
+      lastIndex: 0,
       ...(this.reasoningPassback === "openrouter"
         ? { reasoningDetails: [] }
         : {}),
@@ -596,7 +641,10 @@ export class OpenAICompatibleClient implements LLMClient {
       }
       for (const tc of delta.tool_calls ?? []) {
         // Tool arguments arrive FRAGMENTED across deltas — accumulate by index.
-        const index = tc.index ?? 0;
+        // A provider that sends no index (Gemini) sends each call whole: a new
+        // id is a new call, never more of the last one.
+        const index = tc.index ?? unindexedSlot(state, tc.id);
+        state.lastIndex = index;
         const entry = state.toolCalls.get(index) ?? {
           id: "",
           name: "",
@@ -605,6 +653,7 @@ export class OpenAICompatibleClient implements LLMClient {
         if (tc.id) entry.id = tc.id;
         if (tc.function?.name) entry.name = tc.function.name;
         if (tc.function?.arguments) entry.arguments += tc.function.arguments;
+        if (tc.extra_content) entry.extraContent = tc.extra_content;
         state.toolCalls.set(index, entry);
       }
       if (choice.finish_reason) state.finishReason = choice.finish_reason;
@@ -622,6 +671,7 @@ export class OpenAICompatibleClient implements LLMClient {
             : `call_${index}_${Math.random().toString(36).slice(2, 8)}`,
         name: tc.name,
         arguments: tc.arguments === "" ? "{}" : tc.arguments,
+        ...(tc.extraContent ? { extraContent: tc.extraContent } : {}),
       }))
       .filter((tc) => tc.name !== "");
 

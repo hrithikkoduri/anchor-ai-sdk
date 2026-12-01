@@ -12,6 +12,12 @@ export interface LLMToolCall {
   name: string;
   /** Raw JSON string exactly as emitted (the loop validates before use). */
   arguments: string;
+  /**
+   * Provider data that travels with the call and goes back with it verbatim:
+   * Gemini's `extra_content` (its `google.thought_signature`, which Gemini
+   * requires on the next request).
+   */
+  extraContent?: Record<string, unknown>;
 }
 
 export interface ImageAttachment {
@@ -111,9 +117,11 @@ export interface LLMResponse {
  * How an assistant turn's reasoning is replayed on later requests:
  * - `"deepseek"` sends `reasoning_content` (DeepSeek's thinking-with-tools API)
  * - `"openrouter"` sends `reasoning_details` verbatim, else `reasoning`
+ * - `"gemini"` sends each tool call's `extra_content` (its thought signature);
+ *   a call Gemini did not make itself carries Google's placeholder signature
  * - `false` sends nothing (the default)
  */
-export type ReasoningPassback = "deepseek" | "openrouter" | "anthropic" | false;
+export type ReasoningPassback = "deepseek" | "openrouter" | "anthropic" | "gemini" | false;
 
 /** Provider-normalized reasoning budget (OpenRouter/OpenAI vocabulary). */
 export type ReasoningEffort =
