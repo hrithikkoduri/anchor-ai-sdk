@@ -219,3 +219,76 @@ describe("reasoningPassback", () => {
     expect(JSON.stringify(saved)).not.toMatch(/reasoning/);
   });
 });
+
+/** Gemini's shape: each call whole, no index, the step's first call signed. */
+const geminiTurn = [
+  {
+    choices: [
+      {
+        delta: {
+          role: "assistant",
+          tool_calls: [
+            {
+              id: "call_a",
+              type: "function",
+              function: { name: "probe", arguments: "{}" },
+              extra_content: { google: { thought_signature: "sig-a" } },
+            },
+          ],
+        },
+      },
+    ],
+  },
+  {
+    choices: [
+      {
+        delta: {
+          role: "assistant",
+          tool_calls: [{ id: "call_b", type: "function", function: { name: "probe", arguments: "{}" } }],
+        },
+      },
+    ],
+  },
+  { choices: [{ delta: {}, finish_reason: "stop" }], usage },
+];
+
+describe("Gemini thought signatures", () => {
+  it("keeps unindexed parallel calls apart and sends each call's extra_content back", async () => {
+    const [, second] = await requestBodies("gemini", geminiTurn);
+    expect(assistantOnWire(second!)).toEqual({
+      role: "assistant",
+      content: "",
+      tool_calls: [
+        {
+          id: "call_a",
+          type: "function",
+          function: { name: "probe", arguments: "{}" },
+          extra_content: { google: { thought_signature: "sig-a" } },
+        },
+        { id: "call_b", type: "function", function: { name: "probe", arguments: "{}" } },
+      ],
+    });
+    // Both results answer their own call.
+    const tools = (JSON.parse(second!).messages as Array<Record<string, unknown>>).filter((m) => m.role === "tool");
+    expect(tools.map((m) => m.tool_call_id)).toEqual(["call_a", "call_b"]);
+  });
+
+  it("signs a step's first call with Google's placeholder when Gemini did not make it", async () => {
+    const [, second] = await requestBodies("gemini", silentTurn);
+    expect(assistantOnWire(second!)).toEqual({
+      role: "assistant",
+      content: "",
+      tool_calls: [{ ...toolCallsOnWire[0], extra_content: { google: { thought_signature: "skip_thought_signature_validator" } } }],
+    });
+    // Without the Gemini passback nothing is added.
+    const [, plain] = await requestBodies(false, silentTurn);
+    expect(assistantOnWire(plain!)).toEqual({ role: "assistant", content: "", tool_calls: toolCallsOnWire });
+  });
+});
+
+it("Google's Gemini endpoint signs tool calls without being told", () => {
+  const gemini = new OpenAICompatibleClient({ baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", apiKey: "k", model: "gemini-4-hydrogen" });
+  expect(gemini.reasoningPassback).toBe("gemini");
+  const other = new OpenAICompatibleClient({ baseUrl: "https://example.test/v1", apiKey: "k", model: "m" });
+  expect(other.reasoningPassback).toBe(false);
+});
