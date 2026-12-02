@@ -11,15 +11,7 @@
  * and the $ budgets. Works with OpenRouter, OpenAI, Groq, Together, local
  * llama.cpp servers — anything speaking the same shape.
  *
- * Retry policy: 429 and 5xx are retried with exponential backoff + jitter
- * while ESTABLISHING the call; other 4xx are deterministic and throw
- * immediately (a bad key retried three times is just a slower error). A
- * stream that dies mid-flight (the connection cut, or no bytes for
- * `streamIdleMs`) is the same call made again, up to `streamRetries` times:
- * nothing has acted on a response that never finished, so the retry is safe.
- * The deltas of the cut attempt were already delivered, so a consumer that
- * renders them sees the answer start again. A stream that still dies after
- * its retries throws, and the caller's abort is never retried.
+ * Retries and stream handling are the shared transport's (sse.ts).
  */
 import type {
   LLMClient,
@@ -32,6 +24,7 @@ import type {
   ReasoningEffort,
   ReasoningPassback,
 } from "./types.js";
+import { consumeSse, withStreamRetries } from "./sse.js";
 
 export interface OpenAICompatibleOptions {
   baseUrl: string;
@@ -103,25 +96,7 @@ export interface OpenAICompatibleOptions {
   maxRetries?: number;
 }
 
-/** A stream that died before its response finished: the call is made again. */
-export class StreamDroppedError extends Error {
-  constructor(readonly cause: unknown) {
-    super(`the response stream ended before it finished: ${cause instanceof Error ? cause.message : String(cause)}`);
-    this.name = "StreamDroppedError";
-  }
-}
-
-export class LLMApiError extends Error {
-  constructor(
-    readonly status: number,
-    readonly bodyExcerpt: string,
-  ) {
-    super(`LLM API error ${status}: ${bodyExcerpt}`);
-    this.name = "LLMApiError";
-  }
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export { LLMApiError, StreamDroppedError } from "./sse.js";
 
 /** One SSE chunk's shape — loosely typed; providers differ at the edges. */
 interface ChatChunk {
@@ -460,150 +435,47 @@ export class OpenAICompatibleClient implements LLMClient {
       else body.reasoning_effort = reasoningEffort;
     }
 
-    // A stream that dies mid-flight is the same call made again; the caller's
-    // own abort, and an error from establishing the call, are never retried here.
-    for (let streamAttempt = 0; ; streamAttempt++) {
-      try {
-        return await this.streamOnce(body, started, onDelta, callOpts);
-      } catch (err) {
-        if (!(err instanceof StreamDroppedError) || callOpts.signal?.aborted || streamAttempt >= this.streamRetries) throw err;
-        await sleep((this.opts.retryBaseDelayMs ?? 1000) * 2 ** streamAttempt + Math.random() * 250);
-      }
-    }
-  }
-
-  /** One call: established (with its own retries), then streamed to the end; a mid-flight death is a StreamDroppedError. */
-  private async streamOnce(
-    body: Record<string, unknown>,
-    started: number,
-    onDelta: (delta: string) => void,
-    callOpts: { signal?: AbortSignal; onReasoning?: (delta: string) => void },
-  ): Promise<LLMResponse> {
-    // This attempt's own abort: the caller's, or this client's when the stream goes silent.
-    const attempt = new AbortController();
-    const forward = () => attempt.abort(callOpts.signal?.reason);
-    if (callOpts.signal?.aborted) forward();
-    else callOpts.signal?.addEventListener("abort", forward, { once: true });
-    try {
-      return await this.establishAndConsume(body, started, onDelta, { ...callOpts, signal: attempt.signal }, attempt);
-    } finally {
-      callOpts.signal?.removeEventListener("abort", forward);
-    }
-  }
-
-  private async establishAndConsume(
-    body: Record<string, unknown>,
-    started: number,
-    onDelta: (delta: string) => void,
-    callOpts: { signal?: AbortSignal; onReasoning?: (delta: string) => void },
-    attempt: AbortController,
-  ): Promise<LLMResponse> {
-    // --- establish the call (this part is retried) --------------------------
-    let res: Response | undefined;
-    let lastError: Error | undefined;
-    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
-      if (attempt > 0) {
-        const delay =
-          (this.opts.retryBaseDelayMs ?? 1000) * 2 ** (attempt - 1) +
-          Math.random() * 250;
-        await sleep(delay);
-      }
-      try {
-        const candidate = await this.fetchImpl(
-          `${this.opts.baseUrl}/chat/completions`,
+    // A stream that dies mid-flight is the same call made again (sse.ts).
+    return withStreamRetries(
+      async () => {
+        const state: StreamState = {
+          text: "",
+          reasoning: "",
+          toolCalls: new Map(),
+          lastIndex: 0,
+          ...(this.reasoningPassback === "openrouter"
+            ? { reasoningDetails: [] }
+            : {}),
+        };
+        await consumeSse(
           {
-            method: "POST",
-            headers: {
-              authorization: `Bearer ${this.opts.apiKey}`,
-              "content-type": "application/json",
-            },
-            body: JSON.stringify(body),
-            signal: callOpts.signal,
+            fetchImpl: this.fetchImpl,
+            url: `${this.opts.baseUrl}/chat/completions`,
+            apiKey: this.opts.apiKey,
+            body,
+            maxRetries: this.maxRetries,
+            retryBaseDelayMs: this.opts.retryBaseDelayMs ?? 1000,
+            streamIdleMs: this.streamIdleMs,
+            ...(callOpts.signal ? { signal: callOpts.signal } : {}),
+          },
+          (payload) => {
+            let chunk: ChatChunk;
+            try {
+              chunk = JSON.parse(payload) as ChatChunk;
+            } catch {
+              return; // tolerate a malformed fragment rather than killing the turn
+            }
+            this.applyChunk(chunk, state, onDelta, callOpts.onReasoning);
           },
         );
-        if (candidate.ok) {
-          res = candidate;
-          break;
-        }
-        const excerpt = (await candidate.text()).slice(0, 400);
-        const retryable = candidate.status === 429 || candidate.status >= 500;
-        if (!retryable) throw new LLMApiError(candidate.status, excerpt);
-        lastError = new LLMApiError(candidate.status, excerpt);
-      } catch (err) {
-        if (
-          err instanceof LLMApiError &&
-          err.status !== 429 &&
-          err.status < 500
-        )
-          throw err;
-        lastError = err instanceof Error ? err : new Error(String(err));
-      }
-    }
-    if (!res) throw lastError ?? new Error("LLM request failed after retries");
-    if (!res.body) throw new Error("LLM response has no body to stream");
-
-    // --- consume the SSE stream (a mid-flight death is made again by stream()) -
-    const state: StreamState = {
-      text: "",
-      reasoning: "",
-      toolCalls: new Map(),
-      lastIndex: 0,
-      ...(this.reasoningPassback === "openrouter"
-        ? { reasoningDetails: [] }
-        : {}),
-    };
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    const handleLine = (line: string): void => {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith("data:")) return; // comments/keep-alives skipped
-      const payload = trimmed.slice(5).trim();
-      if (payload === "" || payload === "[DONE]") return;
-      let chunk: ChatChunk;
-      try {
-        chunk = JSON.parse(payload) as ChatChunk;
-      } catch {
-        return; // tolerate a malformed fragment rather than killing the turn
-      }
-      this.applyChunk(chunk, state, onDelta, callOpts.onReasoning);
-    };
-
-    // Each read is bounded: a stream silent for streamIdleMs is cut here and counted as dropped.
-    const read = async (): Promise<ReadableStreamReadResult<Uint8Array>> => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const idle = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          attempt.abort(new Error(`no data for ${this.streamIdleMs} ms`));
-          reject(new StreamDroppedError(new Error(`no data for ${this.streamIdleMs} ms`)));
-        }, this.streamIdleMs);
-      });
-      try {
-        return await Promise.race([reader.read(), idle]);
-      } catch (err) {
-        if (err instanceof StreamDroppedError) throw err;
-        // The caller's abort stays an abort; anything else that ends the read is a dropped stream.
-        if (callOpts.signal?.aborted && !(attempt.signal.reason instanceof Error && /no data for/.test(attempt.signal.reason.message))) throw err;
-        throw new StreamDroppedError(err);
-      } finally {
-        clearTimeout(timer);
-      }
-    };
-    for (;;) {
-      const { done, value } = await read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let newline = buffer.indexOf("\n");
-      while (newline !== -1) {
-        handleLine(buffer.slice(0, newline));
-        buffer = buffer.slice(newline + 1);
-        newline = buffer.indexOf("\n");
-      }
-    }
-    if (buffer !== "") handleLine(buffer); // last line without trailing newline
-
-    return this.finishResponse(state, started);
+        return this.finishResponse(state, started);
+      },
+      {
+        ...(callOpts.signal ? { signal: callOpts.signal } : {}),
+        streamRetries: this.streamRetries,
+        retryBaseDelayMs: this.opts.retryBaseDelayMs ?? 1000,
+      },
+    );
   }
 
   private applyChunk(

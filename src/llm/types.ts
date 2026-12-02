@@ -119,9 +119,10 @@ export interface LLMResponse {
  * - `"openrouter"` sends `reasoning_details` verbatim, else `reasoning`
  * - `"gemini"` sends each tool call's `extra_content` (its thought signature);
  *   a call Gemini did not make itself carries Google's placeholder signature
+ * - `"responses"` replays the model's own reasoning items (Responses API)
  * - `false` sends nothing (the default)
  */
-export type ReasoningPassback = "deepseek" | "openrouter" | "anthropic" | "gemini" | false;
+export type ReasoningPassback = "deepseek" | "openrouter" | "anthropic" | "gemini" | "responses" | false;
 
 /** Provider-normalized reasoning budget (OpenRouter/OpenAI vocabulary). */
 export type ReasoningEffort =

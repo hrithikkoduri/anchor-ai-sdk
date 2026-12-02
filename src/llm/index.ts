@@ -11,6 +11,7 @@ import {
 } from "./openai-compatible.js";
 import type { LLMClient } from "./types.js";
 import { AnthropicClient } from "./anthropic.js";
+import { OpenAIResponsesClient } from "./openai-responses.js";
 import { isAnthropicBaseUrl } from "./anthropic-wire.js";
 
 export * from "./types.js";
@@ -18,6 +19,7 @@ export * from "./structured.js";
 export * from "./catalog.js";
 export { OpenAICompatibleClient, LLMApiError, StreamDroppedError } from "./openai-compatible.js";
 export type { OpenAICompatibleOptions } from "./openai-compatible.js";
+export { OpenAIResponsesClient, type OpenAIResponsesOptions } from "./openai-responses.js";
 export { AnthropicClient, type AnthropicClientOptions } from "./anthropic.js";
 export { anthropicPrice, isAnthropicBaseUrl, type AnthropicPrice } from "./anthropic-wire.js";
 
@@ -47,6 +49,14 @@ export interface LLMOptions {
    * the function replaces the bearer header with its own.
    */
   fetchImpl?: OpenAICompatibleOptions["fetchImpl"];
+  /**
+   * Which OpenAI wire to speak: `"chat"` (Chat Completions, the default) or
+   * `"responses"` (the Responses API, for providers whose Chat Completions
+   * endpoint drops the model's reasoning, such as Amazon Ergo on Bedrock).
+   */
+  api?: "chat" | "responses";
+  /** USD per million input tokens written to the cache (Responses only); falls back to priceInPerMTok. */
+  priceCacheWritePerMTok?: number;
 }
 
 export function createLLMClient(opts: LLMOptions): LLMClient {
@@ -70,6 +80,21 @@ export function createLLMClient(opts: LLMOptions): LLMClient {
       ...(opts.priceInPerMTok !== undefined ? { priceInPerMTok: opts.priceInPerMTok } : {}),
       ...(opts.priceOutPerMTok !== undefined ? { priceOutPerMTok: opts.priceOutPerMTok } : {}),
       ...(opts.priceCacheReadPerMTok !== undefined ? { priceCacheReadPerMTok: opts.priceCacheReadPerMTok } : {}),
+    });
+  }
+  if (opts.api === "responses") {
+    return new OpenAIResponsesClient({
+      baseUrl: opts.baseUrl,
+      apiKey: opts.apiKey,
+      model: opts.model,
+      ...(opts.priceInPerMTok !== undefined ? { priceInPerMTok: opts.priceInPerMTok } : {}),
+      ...(opts.priceOutPerMTok !== undefined ? { priceOutPerMTok: opts.priceOutPerMTok } : {}),
+      ...(opts.priceCacheReadPerMTok !== undefined ? { priceCacheReadPerMTok: opts.priceCacheReadPerMTok } : {}),
+      ...(opts.priceCacheWritePerMTok !== undefined ? { priceCacheWritePerMTok: opts.priceCacheWritePerMTok } : {}),
+      ...(opts.reasoningEffort !== undefined ? { reasoningEffort: opts.reasoningEffort } : {}),
+      ...(opts.reasoningPassback === false ? { reasoningPassback: false } : {}),
+      ...(opts.supportsToolChoice !== undefined ? { supportsToolChoice: opts.supportsToolChoice } : {}),
+      ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
     });
   }
   return new OpenAICompatibleClient({
