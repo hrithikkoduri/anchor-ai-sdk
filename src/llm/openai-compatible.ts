@@ -96,8 +96,9 @@ export interface OpenAICompatibleOptions {
    * far longer than any pause between real chunks.
    */
   streamIdleMs?: number;
-  /** Test seams. */
+  /** How requests are sent; default global `fetch`. A test seam, and the hook for gateways that sign requests (AWS SigV4). */
   fetchImpl?: typeof fetch;
+  /** Test seams. */
   retryBaseDelayMs?: number;
   maxRetries?: number;
 }
