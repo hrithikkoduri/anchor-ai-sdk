@@ -41,6 +41,12 @@ export interface LLMOptions {
   reasoningPassback?: OpenAICompatibleOptions["reasoningPassback"];
   /** Whether the gateway accepts `tool_choice`; default `true`. */
   supportsToolChoice?: OpenAICompatibleOptions["supportsToolChoice"];
+  /**
+   * How requests reach an OpenAI-compatible endpoint; default global `fetch`.
+   * For gateways that authenticate another way, e.g. AWS SigV4 on Bedrock:
+   * the function replaces the bearer header with its own.
+   */
+  fetchImpl?: OpenAICompatibleOptions["fetchImpl"];
 }
 
 export function createLLMClient(opts: LLMOptions): LLMClient {
@@ -79,5 +85,6 @@ export function createLLMClient(opts: LLMOptions): LLMClient {
     reasoningFormat: opts.reasoningFormat,
     reasoningPassback: opts.reasoningPassback,
     supportsToolChoice: opts.supportsToolChoice,
+    ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
   });
 }
