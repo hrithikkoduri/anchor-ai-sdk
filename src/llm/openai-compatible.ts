@@ -25,6 +25,7 @@ import type {
   ReasoningPassback,
 } from "./types.js";
 import { consumeSse, withStreamRetries } from "./sse.js";
+import { ThoughtSplitter } from "./thought-split.js";
 
 export interface OpenAICompatibleOptions {
   baseUrl: string;
@@ -152,6 +153,8 @@ interface StreamState {
   model?: string;
   provider?: string;
   finishReason?: string;
+  /** Gemini with thoughts on: splits `<thought>` text out of the content. */
+  thoughts?: ThoughtSplitter;
 }
 
 function normalizeContent(content: unknown): string {
@@ -427,7 +430,20 @@ export class OpenAICompatibleClient implements LLMClient {
     if (req.maxTokens !== undefined) body.max_tokens = req.maxTokens;
     const reasoningEffort =
       req.reasoningEffort ?? this.opts.reasoningEffort;
-    if (reasoningEffort !== undefined) {
+    // Gemini states its effort in Google's own thinking settings, which also
+    // return its thought summaries; the two forms cannot share a request.
+    // Its thinking levels start at low, so minimal keeps the OpenAI form.
+    const geminiThoughts = isGeminiBaseUrl(this.opts.baseUrl) && reasoningEffort !== "minimal";
+    if (geminiThoughts) {
+      body.extra_body = {
+        google: {
+          thinking_config: {
+            include_thoughts: true,
+            ...(reasoningEffort !== undefined ? { thinking_level: reasoningEffort } : {}),
+          },
+        },
+      };
+    } else if (reasoningEffort !== undefined) {
       const format =
         this.opts.reasoningFormat ??
         (/openrouter\.ai/i.test(this.opts.baseUrl) ? "openrouter" : "openai");
@@ -446,6 +462,7 @@ export class OpenAICompatibleClient implements LLMClient {
           ...(this.reasoningPassback === "openrouter"
             ? { reasoningDetails: [] }
             : {}),
+          ...(geminiThoughts ? { thoughts: new ThoughtSplitter() } : {}),
         };
         await consumeSse(
           {
@@ -468,6 +485,7 @@ export class OpenAICompatibleClient implements LLMClient {
             this.applyChunk(chunk, state, onDelta, callOpts.onReasoning);
           },
         );
+        if (state.thoughts) this.emitContent(state.thoughts.flush(), state, onDelta, callOpts.onReasoning);
         return this.finishResponse(state, started);
       },
       {
@@ -508,10 +526,8 @@ export class OpenAICompatibleClient implements LLMClient {
       if (state.reasoningDetails && delta.reasoning_details?.length)
         mergeReasoningDetails(state.reasoningDetails, delta.reasoning_details);
       const piece = normalizeContent(delta.content);
-      if (piece !== "") {
-        state.text += piece;
-        onDelta(piece);
-      }
+      if (piece !== "")
+        this.emitContent(state.thoughts ? state.thoughts.push(piece) : { thought: "", text: piece }, state, onDelta, onReasoning);
       for (const tc of delta.tool_calls ?? []) {
         // Tool arguments arrive FRAGMENTED across deltas — accumulate by index.
         // A provider that sends no index (Gemini) sends each call whole: a new
@@ -532,6 +548,22 @@ export class OpenAICompatibleClient implements LLMClient {
       if (choice.finish_reason) state.finishReason = choice.finish_reason;
     }
     if (chunk.usage) state.usage = chunk.usage;
+  }
+
+  private emitContent(
+    piece: { thought: string; text: string },
+    state: StreamState,
+    onDelta: (delta: string) => void,
+    onReasoning?: (delta: string) => void,
+  ): void {
+    if (piece.thought !== "") {
+      state.reasoning += piece.thought;
+      onReasoning?.(piece.thought);
+    }
+    if (piece.text !== "") {
+      state.text += piece.text;
+      onDelta(piece.text);
+    }
   }
 
   private finishResponse(state: StreamState, started: number): LLMResponse {
