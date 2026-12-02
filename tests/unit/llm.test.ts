@@ -103,6 +103,19 @@ const make = (fetchImpl: typeof fetch, over: Record<string, unknown> = {}) =>
   });
 
 describe("OpenAICompatibleClient", () => {
+  it("bills thinking a provider leaves out of completion_tokens (Gemini) as output", async () => {
+    // Gemini's OpenAI-compatible usage, as it reported it on 2026-12-02:
+    // 46 in, 2 out, 315 total; the other 267 are thinking, billed as output.
+    const fetchImpl: typeof fetch = async () =>
+      sseResponse([
+        { choices: [{ delta: { content: "No" }, finish_reason: "stop" }], usage: { prompt_tokens: 46, completion_tokens: 2, total_tokens: 315 } },
+        "[DONE]",
+      ]);
+    const r = await make(fetchImpl, { priceInPerMTok: 1.5, priceOutPerMTok: 7.5 }).complete({ messages: [{ role: "user", content: "Is 391 prime?" }] });
+    expect(r.usage).toMatchObject({ promptTokens: 46, completionTokens: 269, totalTokens: 315, reasoningTokens: 267 });
+    expect(r.usage.costUsd).toBeCloseTo((46 * 1.5 + 269 * 7.5) / 1_000_000, 12);
+  });
+
   it("aggregates a streamed completion with usage, and always streams on the wire", async () => {
     let capturedBody: Record<string, unknown> = {};
     const fetchImpl: typeof fetch = async (_url, init) => {

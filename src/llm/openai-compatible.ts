@@ -677,16 +677,26 @@ export class OpenAICompatibleClient implements LLMClient {
       .filter((tc) => tc.name !== "");
 
     const promptTokens = state.usage?.prompt_tokens ?? 0;
-    const completionTokens = state.usage?.completion_tokens ?? 0;
+    // Tokens in the total beyond prompt and completion are output the provider
+    // left out of completion_tokens: Gemini's thinking, billed as output. Most
+    // providers report a total equal to the sum, so this is zero for them.
+    const unreported = Math.max(
+      0,
+      (state.usage?.total_tokens ?? 0) -
+        promptTokens -
+        (state.usage?.completion_tokens ?? 0),
+    );
+    const completionTokens = (state.usage?.completion_tokens ?? 0) + unreported;
     const cachedTokens = state.usage?.prompt_tokens_details?.cached_tokens;
     const usage: LLMUsage = {
       promptTokens,
       completionTokens,
       totalTokens: state.usage?.total_tokens ?? promptTokens + completionTokens,
     };
-    const reasoningTokens =
+    const reportedReasoning =
       state.usage?.completion_tokens_details?.reasoning_tokens;
-    if (reasoningTokens !== undefined) usage.reasoningTokens = reasoningTokens;
+    if (reportedReasoning !== undefined || unreported > 0)
+      usage.reasoningTokens = (reportedReasoning ?? 0) + unreported;
     if (cachedTokens !== undefined && cachedTokens > 0)
       usage.cachedTokens = cachedTokens;
     // Provider-reported cost (OpenRouter with usage.include) is the truth when
