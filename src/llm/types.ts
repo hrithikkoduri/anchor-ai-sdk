@@ -39,6 +39,16 @@ export interface LLMMessage {
   /** User messages only; provider adapters map these to image parts. */
   images?: ImageAttachment[];
   /**
+   * System messages only: where the text divides into parts that change at
+   * different rates (what every run of an agent shares, what one thread
+   * shares, what one run has), as character offsets into `content`, each the
+   * end of a part. A client that marks its cache by block (Anthropic) sends
+   * one block per part, each marked, so a shared part is read from cache by
+   * requests whose later parts differ; every other client sends the text as
+   * one, unchanged. Never serialized as such.
+   */
+  cacheSplits?: number[];
+  /**
    * Runtime provenance. Never serialized to the provider.
    * - `engine`: a nudge/checkpoint. Dropped from the persisted thread.
    * - `runtime`: a fact the run learned (a background job's result). Kept in
@@ -156,6 +166,13 @@ export type LLMResponseFormat =
 export interface PromptCacheOptions {
   /** Cache lifetime when the provider supports an explicit TTL. */
   ttl?: "5m" | "1h";
+  /**
+   * Lifetime of the markers in the conversation (Anthropic), when it differs from `ttl`, which then holds for the
+   * system prompt (and the tools before it). A long-lived prefix with a short-lived tail: the system prompt stays
+   * cached across long pauses while the conversation, written on every call, pays the cheaper short write. The
+   * API takes it as long as the longer lifetime comes first.
+   */
+  tailTtl?: "5m" | "1h";
 }
 export type PromptCacheSetting = boolean | PromptCacheOptions;
 
@@ -168,6 +185,12 @@ export interface LLMRequest {
    * markers only when `promptCache` is enabled on the client.
    */
   cacheBreakpoints?: number[];
+  /**
+   * Names the conversation this call belongs to, the same on every call of
+   * it, so a provider that routes by it sends them to the replica that holds
+   * their prompt cache. Sent only by clients that opt in (`sendCacheKey`).
+   */
+  cacheKey?: string;
   /** Ask for a structured response instead of free-form text. */
   responseFormat?: LLMResponseFormat;
   temperature?: number;

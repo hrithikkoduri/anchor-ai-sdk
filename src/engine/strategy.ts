@@ -24,10 +24,16 @@ export interface AgentStrategy {
     sandbox: Sandbox | undefined,
     task: string,
   ): Promise<string | undefined>;
+  /**
+   * The system prompt, whole, or in parts from the most shared to the least
+   * (what every run of the agent shares, what one thread shares, what one run
+   * has). Parts are joined with a blank line; a client that caches by block
+   * caches each on its own (LLMMessage.cacheSplits).
+   */
   systemPrompt(args: {
     context?: string;
     summary?: string;
-  }): string;
+  }): string | readonly string[];
   /**
    * What this run observed that changes from one run to the next (the
    * workspace's state, who is busy, a clock). Rendered after the conversation

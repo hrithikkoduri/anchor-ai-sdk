@@ -35,6 +35,8 @@ export interface LLMOptions {
   includeUsageCost?: boolean;
   /** Emit explicit prompt-cache breakpoints for providers that support them. */
   promptCache?: OpenAICompatibleOptions["promptCache"];
+  /** Send each request's `cacheKey` as `prompt_cache_key` (Fireworks, OpenAI); chat wire only. */
+  sendCacheKey?: boolean;
   /** Default reasoning budget; per-request `reasoningEffort` wins. */
   reasoningEffort?: OpenAICompatibleOptions["reasoningEffort"];
   /** Wire shape for reasoning effort; inferred from `baseUrl` when unset. */
@@ -95,6 +97,7 @@ export function createLLMClient(opts: LLMOptions): LLMClient {
       ...(opts.reasoningPassback === false ? { reasoningPassback: false } : {}),
       ...(opts.supportsToolChoice !== undefined ? { supportsToolChoice: opts.supportsToolChoice } : {}),
       ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+      ...(opts.promptCache ? { promptCache: opts.promptCache } : {}),
     });
   }
   return new OpenAICompatibleClient({
@@ -106,6 +109,7 @@ export function createLLMClient(opts: LLMOptions): LLMClient {
     priceCacheReadPerMTok: opts.priceCacheReadPerMTok,
     includeUsageCost: opts.includeUsageCost,
     promptCache: opts.promptCache,
+    ...(opts.sendCacheKey ? { sendCacheKey: true } : {}),
     reasoningEffort: opts.reasoningEffort,
     reasoningFormat: opts.reasoningFormat,
     reasoningPassback: opts.reasoningPassback,

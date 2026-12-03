@@ -12,7 +12,7 @@
  */
 import { applyEvent, emptyState, finish, requestBody, type Prices } from "./responses-wire.js";
 import { consumeSse, withStreamRetries } from "./sse.js";
-import type { LLMClient, LLMRequest, LLMResponse, ReasoningEffort, ReasoningPassback } from "./types.js";
+import type { LLMClient, LLMRequest, LLMResponse, PromptCacheSetting, ReasoningEffort, ReasoningPassback } from "./types.js";
 
 export interface OpenAIResponsesOptions {
   baseUrl: string;
@@ -37,6 +37,13 @@ export interface OpenAIResponsesOptions {
   streamIdleMs?: number;
   /** How requests are sent; default global `fetch`. The hook for gateways that sign requests (AWS SigV4). */
   fetchImpl?: typeof fetch;
+  /**
+   * Mark the request's cache breakpoints (Amazon Bedrock's explicit prompt
+   * cache, `prompt_cache_breakpoint`). Bedrock's implicit cache reuses only a
+   * prompt that ends where an earlier one did, and an agent's requests end
+   * with a block that changes every turn, so without markers they never hit.
+   */
+  promptCache?: PromptCacheSetting;
   /** Test seams. */
   retryBaseDelayMs?: number;
   maxRetries?: number;
@@ -74,6 +81,7 @@ export class OpenAIResponsesClient implements LLMClient {
       model: this.model,
       ...(this.opts.reasoningEffort !== undefined ? { reasoningEffort: this.opts.reasoningEffort } : {}),
       passback: this.reasoningPassback !== false,
+      ...(this.opts.promptCache ? { markCache: true } : {}),
     });
     const retryBaseDelayMs = this.opts.retryBaseDelayMs ?? 1000;
     const signal = callOpts.signal ? { signal: callOpts.signal } : {};

@@ -580,6 +580,17 @@ describe("OpenAICompatibleClient", () => {
     expect(capturedBody.usage).toEqual({ include: true });
     expect(response.usage.costUsd).toBe(0.0042);
   });
+  it("sends a request's cache key as prompt_cache_key only when the client opts in", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchImpl: typeof fetch = async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return sseResponse(TEXT_FRAMES);
+    };
+    await make(fetchImpl, { sendCacheKey: true }).complete({ messages: [], cacheKey: "thread-1:builder" });
+    await make(fetchImpl).complete({ messages: [], cacheKey: "thread-1:builder" });
+    await make(fetchImpl, { sendCacheKey: true }).complete({ messages: [] });
+    expect(bodies.map((b) => b.prompt_cache_key)).toEqual(["thread-1:builder", undefined, undefined]);
+  });
   it("serializes user image references as OpenAI content parts", async () => {
     let body: Record<string, unknown> = {};
     const fetchImpl: typeof fetch = async (_url, init) => {

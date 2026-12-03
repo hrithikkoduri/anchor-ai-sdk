@@ -37,6 +37,12 @@ export function cacheControlFor(setting: PromptCacheSetting | undefined): WireCa
   return setting === true ? { type: "ephemeral" } : { type: "ephemeral", ...(setting.ttl ? { ttl: setting.ttl } : {}) };
 }
 
+/** The marker for the conversation's breakpoints: `tailTtl` when set, else the same as the system prompt's. */
+export function tailCacheControlFor(setting: PromptCacheSetting | undefined): WireCache | undefined {
+  if (!setting || setting === true || !setting.tailTtl) return cacheControlFor(setting);
+  return { type: "ephemeral", ttl: setting.tailTtl };
+}
+
 /** The API's effort levels; `minimal` is the engine's, and the nearest is `low`. */
 export function effortFor(effort: ReasoningEffort | undefined): "low" | "medium" | "high" | "xhigh" | "max" | undefined {
   if (!effort) return undefined;
@@ -74,15 +80,25 @@ export function toWire(
   messages: LLMMessage[],
   breakpoints: readonly number[],
   cache: WireCache | undefined,
+  /** The conversation's markers (a breakpoint past the system prompt); the system prompt's when absent. */
+  tailCache: WireCache | undefined = cache,
 ): { system: WireText[]; messages: WireMessage[] } {
   const system: WireText[] = [];
   const out: WireMessage[] = [];
   const marks = new Map<number, { system: number } | { message: number; block: number }>();
 
+  /** A system message's blocks other than its last: each marked with it, so a shared part is cached on its own. */
+  const alsoMarked = new Map<number, number[]>();
   let index = 0;
   for (; index < messages.length && messages[index]!.role === "system"; index++) {
-    const text = messages[index]!.content ?? "";
-    if (text) system.push({ type: "text", text });
+    const message = messages[index]!;
+    const text = message.content ?? "";
+    // In parts (cacheSplits), one block per part; the parts together are the text, unchanged.
+    const cuts = [...new Set(message.cacheSplits ?? [])].filter((at) => at > 0 && at < text.length).sort((a, b) => a - b);
+    const pieces = text ? [0, ...cuts].map((from, i) => text.slice(from, cuts[i] ?? text.length)).filter(Boolean) : [];
+    const first = system.length;
+    for (const piece of pieces) system.push({ type: "text", text: piece });
+    if (pieces.length > 1) alsoMarked.set(index, Array.from({ length: pieces.length - 1 }, (_, i) => first + i));
     if (system.length > 0) marks.set(index, { system: system.length - 1 });
   }
 
@@ -127,13 +143,17 @@ export function toWire(
   }
 
   if (cache) {
-    for (const breakpoint of [...new Set(breakpoints)].slice(0, 4)) {
+    // The API takes four markers: the breakpoints first, then a system message's earlier parts with what is left.
+    const wanted = [...new Set(breakpoints)].slice(0, 4);
+    const partMarks = wanted.flatMap((breakpoint) => alsoMarked.get(breakpoint) ?? []);
+    for (const block of partMarks.slice(0, 4 - wanted.length)) system[block] = { ...system[block]!, cache_control: cache };
+    for (const breakpoint of wanted) {
       const mark = marks.get(breakpoint);
       if (!mark) continue;
       if ("system" in mark) system[mark.system] = { ...system[mark.system]!, cache_control: cache };
       else {
         const blocks = out[mark.message]!.content as WireBlock[];
-        blocks[mark.block] = { ...blocks[mark.block]!, cache_control: cache } as WireBlock;
+        blocks[mark.block] = { ...blocks[mark.block]!, cache_control: tailCache ?? cache } as WireBlock;
       }
     }
   }
@@ -143,12 +163,15 @@ export function toWire(
 /**
  * The request's tools. A deferred tool goes with `defer_loading`, outside the
  * cached prefix, and loads through a `tool_reference` in the conversation.
- * One the run loaded whose reference is no longer in the messages sent (the
- * result was compacted away) goes as an ordinary tool, so the model keeps it.
+ * One the model called by name without a search stays deferred too: the API
+ * accepts that call in the history, and the tool list (which leads every
+ * request, so a change there rewrites the whole cache) holds. One the run
+ * loaded that the messages sent no longer show (compacted away) goes as an
+ * ordinary tool, so the model keeps it.
  */
 export const toWireTools = (tools: LLMRequest["tools"], messages: readonly LLMMessage[] = []): WireTool[] | undefined => {
   if (!tools?.length) return undefined;
-  const referenced = new Set(messages.flatMap((message) => message.toolReferences ?? []));
+  const referenced = new Set(messages.flatMap((message) => [...(message.toolReferences ?? []), ...(message.tool_calls ?? []).map((call) => call.name)]));
   return tools.map((tool) => ({
     name: tool.function.name,
     description: tool.function.description,

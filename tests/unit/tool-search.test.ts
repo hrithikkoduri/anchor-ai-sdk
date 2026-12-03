@@ -127,6 +127,15 @@ describe("the wire", () => {
     expect(toWireTools(tools, [{ role: "user", content: "summary" }])?.find((item) => item.name === "app")?.defer_loading).toBeUndefined();
   });
 
+  it("Anthropic: a deferred tool the model called by name without a search stays deferred, so the tool list (and the cache behind it) holds", () => {
+    const messages = [
+      { role: "user" as const, content: "go" },
+      { role: "assistant" as const, content: null, tool_calls: [{ id: "t1", name: "app", arguments: "{}" }] },
+      { role: "tool" as const, tool_call_id: "t1", content: "ok" },
+    ];
+    expect(toWireTools(tools, messages)?.find((item) => item.name === "app")?.defer_loading).toBe(true);
+  });
+
   it("OpenAI-compatible: sends loaded deferred tools only, without the engine's flags", async () => {
     let body: Record<string, unknown> = {};
     const client = new OpenAICompatibleClient({
