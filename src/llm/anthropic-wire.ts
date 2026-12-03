@@ -155,12 +155,15 @@ export function toWire(
 /**
  * The request's tools. A deferred tool goes with `defer_loading`, outside the
  * cached prefix, and loads through a `tool_reference` in the conversation.
- * One the run loaded whose reference is no longer in the messages sent (the
- * result was compacted away) goes as an ordinary tool, so the model keeps it.
+ * One the model called by name without a search stays deferred too: the API
+ * accepts that call in the history, and the tool list (which leads every
+ * request, so a change there rewrites the whole cache) holds. One the run
+ * loaded that the messages sent no longer show (compacted away) goes as an
+ * ordinary tool, so the model keeps it.
  */
 export const toWireTools = (tools: LLMRequest["tools"], messages: readonly LLMMessage[] = []): WireTool[] | undefined => {
   if (!tools?.length) return undefined;
-  const referenced = new Set(messages.flatMap((message) => message.toolReferences ?? []));
+  const referenced = new Set(messages.flatMap((message) => [...(message.toolReferences ?? []), ...(message.tool_calls ?? []).map((call) => call.name)]));
   return tools.map((tool) => ({
     name: tool.function.name,
     description: tool.function.description,
