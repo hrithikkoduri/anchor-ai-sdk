@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { createLLMClient } from "../../src/llm/index.js";
 import { OpenAIResponsesClient } from "../../src/llm/openai-responses.js";
-import { toInput, usageFrom } from "../../src/llm/responses-wire.js";
+import { markBreakpoints, requestBody, toInput, usageFrom } from "../../src/llm/responses-wire.js";
 import type { LLMMessage } from "../../src/llm/types.js";
 
 function sse(events: unknown[]): Response {
@@ -184,3 +184,36 @@ describe("createLLMClient's api", () => {
     expect(createLLMClient(base)).not.toBeInstanceOf(OpenAIResponsesClient);
   });
 });
+
+describe("responses wire: explicit cache breakpoints (Bedrock)", () => {
+  const messages: LLMMessage[] = [
+    { role: "system", content: "shared\n\nthread", cacheSplits: [6] },
+    { role: "user", content: "fix it" },
+    { role: "assistant", content: "", tool_calls: [{ id: "c1", name: "read_file", arguments: "{}" }] },
+    { role: "tool", tool_call_id: "c1", content: "file text" },
+    { role: "assistant", content: "", tool_calls: [{ id: "c2", name: "read_file", arguments: "{}" }] },
+    { role: "user", content: "turn state" },
+  ];
+  const mark = { mode: "explicit" };
+
+  it("marks each system part, and a tool's output, at the engine's breakpoints", () => {
+    const input = markBreakpoints(toInput(messages, "m", false), messages, [0, 3]) as Array<Record<string, unknown>>;
+    expect(input[0]).toEqual({ role: "system", content: [{ type: "input_text", text: "shared", prompt_cache_breakpoint: mark }, { type: "input_text", text: "\n\nthread", prompt_cache_breakpoint: mark }] });
+    const output = input.find((item) => item.type === "function_call_output");
+    expect(output).toEqual({ type: "function_call_output", call_id: "c1", output: [{ type: "input_text", text: "file text", prompt_cache_breakpoint: mark }] });
+    // The turn block after it is untouched.
+    expect(input.at(-1)).toEqual({ role: "user", content: "turn state" });
+  });
+
+  it("moves a breakpoint on an assistant turn back to the message before it", () => {
+    const input = markBreakpoints(toInput(messages, "m", false), messages, [4]) as Array<Record<string, unknown>>;
+    expect(input.find((item) => item.type === "function_call_output")).toMatchObject({ output: [{ prompt_cache_breakpoint: mark }] });
+  });
+
+  it("marks only when the client caches", () => {
+    const req = { messages, cacheBreakpoints: [0, 3] };
+    expect(JSON.stringify(requestBody(req, { model: "m", passback: false }))).not.toContain("prompt_cache_breakpoint");
+    expect(JSON.stringify(requestBody(req, { model: "m", passback: false, markCache: true }))).toContain("prompt_cache_breakpoint");
+  });
+});
+

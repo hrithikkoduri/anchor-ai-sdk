@@ -95,6 +95,7 @@ export function createLLMClient(opts: LLMOptions): LLMClient {
       ...(opts.reasoningPassback === false ? { reasoningPassback: false } : {}),
       ...(opts.supportsToolChoice !== undefined ? { supportsToolChoice: opts.supportsToolChoice } : {}),
       ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+      ...(opts.promptCache ? { promptCache: opts.promptCache } : {}),
     });
   }
   return new OpenAICompatibleClient({

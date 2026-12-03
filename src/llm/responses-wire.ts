@@ -58,11 +58,63 @@ export function toInput(messages: LLMMessage[], model: string, passback: boolean
   return input;
 }
 
+const MARK = { mode: "explicit" } as const;
+/** Breakpoints a request may carry; Bedrock took five in one request, and the engine asks for two (plus a system prompt's parts). */
+const MAX_MARKS = 4;
+
+/**
+ * The input with an explicit cache breakpoint at the end of each breakpoint message: a system or user message's
+ * text (a system prompt in parts gets one per part), or a tool's output. An assistant turn cannot carry one, so a
+ * breakpoint on it moves back to the nearest message before it that can. Items are found by their message: system
+ * and user messages are one item each in order, a tool result its function_call_output.
+ */
+export function markBreakpoints(input: unknown[], messages: readonly LLMMessage[], breakpoints: readonly number[]): unknown[] {
+  const out = input.map((item) => (item && typeof item === "object" ? { ...(item as Record<string, unknown>) } : item)) as Array<Record<string, unknown>>;
+  // Which input item each message became.
+  const itemOf = new Map<number, number>();
+  let cursor = 0;
+  messages.forEach((message, index) => {
+    const isItem = (item: Record<string, unknown>) =>
+      message.role === "tool" ? item.type === "function_call_output" && item.call_id === (message.tool_call_id ?? "") : item.role === message.role;
+    for (let i = cursor; i < out.length; i++) {
+      if (isItem(out[i]!)) {
+        itemOf.set(index, i);
+        cursor = i + 1;
+        break;
+      }
+    }
+  });
+  const markable = (index: number) => messages[index] && messages[index]!.role !== "assistant" && itemOf.has(index) && !!messages[index]!.content;
+  let marks = 0;
+  const mark = (index: number) => {
+    const at = itemOf.get(index)!;
+    const item = out[at]!;
+    const message = messages[index]!;
+    const text = message.content ?? "";
+    if (message.role === "tool") {
+      out[at] = { ...item, output: [{ type: "input_text", text, prompt_cache_breakpoint: MARK }] };
+      marks += 1;
+      return;
+    }
+    const cuts = message.role === "system" ? [...new Set(message.cacheSplits ?? [])].filter((c) => c > 0 && c < text.length).sort((a, b) => a - b) : [];
+    const pieces = [0, ...cuts].map((from, i) => text.slice(from, cuts[i] ?? text.length)).filter(Boolean);
+    const images = Array.isArray(item.content) ? (item.content as Array<Record<string, unknown>>).filter((part) => part.type !== "input_text") : [];
+    out[at] = { ...item, content: [...pieces.map((piece) => ({ type: "input_text", text: piece, ...(marks++ < MAX_MARKS ? { prompt_cache_breakpoint: MARK } : {}) })), ...images] };
+  };
+  for (const breakpoint of [...new Set(breakpoints)].sort((a, b) => a - b)) {
+    let index = breakpoint;
+    while (index >= 0 && !markable(index)) index--;
+    if (index >= 0 && marks < MAX_MARKS) mark(index);
+  }
+  return out;
+}
+
 /** The request body; every call streams, keeps nothing on the provider, and asks for reasoning summaries. */
-export function requestBody(req: LLMRequest, opts: { model: string; reasoningEffort?: ReasoningEffort; passback: boolean }): Record<string, unknown> {
+export function requestBody(req: LLMRequest, opts: { model: string; reasoningEffort?: ReasoningEffort; passback: boolean; markCache?: boolean }): Record<string, unknown> {
+  const input = toInput(req.messages, opts.model, opts.passback);
   const body: Record<string, unknown> = {
     model: opts.model,
-    input: toInput(req.messages, opts.model, opts.passback),
+    input: opts.markCache && req.cacheBreakpoints?.length ? markBreakpoints(input, req.messages, req.cacheBreakpoints) : input,
     stream: true,
     store: false,
     include: ["reasoning.encrypted_content"],
