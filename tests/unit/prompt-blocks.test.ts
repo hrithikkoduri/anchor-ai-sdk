@@ -151,4 +151,28 @@ describe("prompt blocks", () => {
     const saved = await store.load("t2");
     expect(JSON.stringify(saved)).not.toContain("Crew busy");
   });
+
+  it("sends a system prompt given in parts as one message, joined, with where each part ends", async () => {
+    const seen: LLMRequest[] = [];
+    const llm: LLMClient = {
+      model: "fake",
+      complete: async (request) => {
+        seen.push(request);
+        return response("done");
+      },
+      stream: async (request, onDelta) => {
+        seen.push(request);
+        onDelta("done");
+        return response("done");
+      },
+    };
+    const parted: Agent = { ...agent, strategy: { ...agent.strategy, systemPrompt: () => ["SHARED ", "THREAD", " ", "RUN"] } };
+    await runAgent(userTurn("Do the work"), { llm, agent: parted, thread: { store: new MemoryThreadStore(), id: "t2" } });
+    const system = seen[0]!.messages[0]!;
+    expect(system.content?.startsWith("SHARED\n\nTHREAD\n\nRUN")).toBe(true);
+    expect(system.cacheSplits).toEqual([6, 14]);
+    expect(system.content!.slice(0, 6)).toBe("SHARED");
+    expect(system.content!.slice(6, 14)).toBe("\n\nTHREAD");
+  });
 });
+

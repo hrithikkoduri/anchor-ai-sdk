@@ -39,6 +39,16 @@ export interface LLMMessage {
   /** User messages only; provider adapters map these to image parts. */
   images?: ImageAttachment[];
   /**
+   * System messages only: where the text divides into parts that change at
+   * different rates (what every run of an agent shares, what one thread
+   * shares, what one run has), as character offsets into `content`, each the
+   * end of a part. A client that marks its cache by block (Anthropic) sends
+   * one block per part, each marked, so a shared part is read from cache by
+   * requests whose later parts differ; every other client sends the text as
+   * one, unchanged. Never serialized as such.
+   */
+  cacheSplits?: number[];
+  /**
    * Runtime provenance. Never serialized to the provider.
    * - `engine`: a nudge/checkpoint. Dropped from the persisted thread.
    * - `runtime`: a fact the run learned (a background job's result). Kept in

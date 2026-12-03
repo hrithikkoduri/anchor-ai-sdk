@@ -67,6 +67,24 @@ describe("anthropic wire", () => {
     expect(toWire(loop, [0, 4], undefined).system[0]!.cache_control).toBeUndefined();
   });
 
+  it("sends a system prompt in parts as one block per part, each marked, the text unchanged", () => {
+    const cache = cacheControlFor({ ttl: "1h" });
+    const text = "shared by every run\n\nthis thread\n\nthis run";
+    const parts: LLMMessage[] = [{ role: "system", content: text, cacheSplits: [19, 32] }, ...loop.slice(1)];
+    const { system, messages } = toWire(parts, [0, 4], cache);
+    expect(system.map((block) => block.text).join("")).toBe(text);
+    expect(system.map((block) => block.text)).toEqual(["shared by every run", "\n\nthis thread", "\n\nthis run"]);
+    expect(system.every((block) => block.cache_control?.ttl === "1h")).toBe(true);
+    // Four markers at most: three on the parts, one on the newest stable message.
+    const tail = messages[2]!.content as unknown as Array<Record<string, unknown>>;
+    expect(tail[1]).toMatchObject({ cache_control: { type: "ephemeral", ttl: "1h" } });
+    const marked = system.filter((block) => block.cache_control).length + tail.filter((block) => block.cache_control).length;
+    expect(marked).toBeLessThanOrEqual(4);
+    // Unmarked, or with no splits, it is one block as before.
+    expect(toWire(parts, [], undefined).system).toHaveLength(3);
+    expect(toWire(loop, [0, 4], cache).system).toHaveLength(1);
+  });
+
   it("maps effort and never forces a tool", () => {
     expect(effortFor("minimal")).toBe("low");
     expect(effortFor("xhigh")).toBe("xhigh");

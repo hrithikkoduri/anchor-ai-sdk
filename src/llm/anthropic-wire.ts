@@ -79,10 +79,18 @@ export function toWire(
   const out: WireMessage[] = [];
   const marks = new Map<number, { system: number } | { message: number; block: number }>();
 
+  /** A system message's blocks other than its last: each marked with it, so a shared part is cached on its own. */
+  const alsoMarked = new Map<number, number[]>();
   let index = 0;
   for (; index < messages.length && messages[index]!.role === "system"; index++) {
-    const text = messages[index]!.content ?? "";
-    if (text) system.push({ type: "text", text });
+    const message = messages[index]!;
+    const text = message.content ?? "";
+    // In parts (cacheSplits), one block per part; the parts together are the text, unchanged.
+    const cuts = [...new Set(message.cacheSplits ?? [])].filter((at) => at > 0 && at < text.length).sort((a, b) => a - b);
+    const pieces = text ? [0, ...cuts].map((from, i) => text.slice(from, cuts[i] ?? text.length)).filter(Boolean) : [];
+    const first = system.length;
+    for (const piece of pieces) system.push({ type: "text", text: piece });
+    if (pieces.length > 1) alsoMarked.set(index, Array.from({ length: pieces.length - 1 }, (_, i) => first + i));
     if (system.length > 0) marks.set(index, { system: system.length - 1 });
   }
 
@@ -127,7 +135,11 @@ export function toWire(
   }
 
   if (cache) {
-    for (const breakpoint of [...new Set(breakpoints)].slice(0, 4)) {
+    // The API takes four markers: the breakpoints first, then a system message's earlier parts with what is left.
+    const wanted = [...new Set(breakpoints)].slice(0, 4);
+    const partMarks = wanted.flatMap((breakpoint) => alsoMarked.get(breakpoint) ?? []);
+    for (const block of partMarks.slice(0, 4 - wanted.length)) system[block] = { ...system[block]!, cache_control: cache };
+    for (const breakpoint of wanted) {
       const mark = marks.get(breakpoint);
       if (!mark) continue;
       if ("system" in mark) system[mark.system] = { ...system[mark.system]!, cache_control: cache };

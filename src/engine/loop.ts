@@ -1164,10 +1164,23 @@ async function runOne(
    * after the conversation. The ledger changes after every tool result, so it
    * must never live in the system message.
    */
-  const promptBlocks = (): PromptBlock[] => [
+  /** The agent's own prompt, whole, and where its parts end (when it comes in parts). */
+  const agentPrompt = (): { text: string; splits: number[] } => {
+    const given = strategy.systemPrompt({ context, summary });
+    if (typeof given === "string") return { text: given, splits: [] };
+    const parts = given.map((part) => part.trim()).filter(Boolean);
+    const splits: number[] = [];
+    let at = 0;
+    parts.forEach((part, i) => {
+      at += (i > 0 ? 2 : 0) + part.length;
+      if (i < parts.length - 1) splits.push(at);
+    });
+    return { text: parts.join("\n\n"), splits };
+  };
+  const promptBlocks = (agent = agentPrompt()): PromptBlock[] => [
     {
       id: "agent",
-      text: strategy.systemPrompt({ context, summary }),
+      text: agent.text,
       stability: "stable",
     },
     {
@@ -1210,10 +1223,13 @@ async function runOne(
       stability: "turn",
     },
   ];
-  const system = () => ({
-    role: "system" as const,
-    content: renderPromptBlocks(promptBlocks(), "stable"),
-  });
+  const system = (): LLMMessage => {
+    const agent = agentPrompt();
+    const content = renderPromptBlocks(promptBlocks(agent), "stable");
+    // The agent's prompt leads the system message, so its part ends are offsets into it as they are.
+    const splits = content.startsWith(agent.text) ? agent.splits : [];
+    return { role: "system", content, ...(splits.length ? { cacheSplits: splits } : {}) };
+  };
   const turnState = () => renderPromptBlocks(promptBlocks(), "turn");
 
   const messages: LLMMessage[] = [
