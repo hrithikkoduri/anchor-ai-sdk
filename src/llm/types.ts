@@ -178,6 +178,12 @@ export interface LLMRequest {
    * markers only when `promptCache` is enabled on the client.
    */
   cacheBreakpoints?: number[];
+  /**
+   * Names the conversation this call belongs to, the same on every call of
+   * it, so a provider that routes by it sends them to the replica that holds
+   * their prompt cache. Sent only by clients that opt in (`sendCacheKey`).
+   */
+  cacheKey?: string;
   /** Ask for a structured response instead of free-form text. */
   responseFormat?: LLMResponseFormat;
   temperature?: number;

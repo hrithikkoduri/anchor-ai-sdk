@@ -52,6 +52,12 @@ export interface OpenAICompatibleOptions {
    */
   promptCache?: PromptCacheSetting;
   /**
+   * Send a request's `cacheKey` as `prompt_cache_key`, which routes a
+   * conversation's calls to one replica so its prompt cache keeps hitting
+   * (Fireworks, OpenAI). Off by default: a strict gateway may reject the field.
+   */
+  sendCacheKey?: boolean;
+  /**
    * Default reasoning budget for calls that do not set one per request.
    * Ignored by non-reasoning models.
    */
@@ -403,6 +409,7 @@ export class OpenAICompatibleClient implements LLMClient {
     // OpenRouter bills per request and can report the real cost in the usage
     // block; ask for it so accounting needs no price table.
     if (this.opts.includeUsageCost) body.usage = { include: true };
+    if (this.opts.sendCacheKey && req.cacheKey) body.prompt_cache_key = req.cacheKey;
     // A deferred tool is sent only once the run has loaded it; the flags are the engine's, not the API's.
     const tools = (req.tools ?? [])
       .filter((tool) => !tool.deferLoading || tool.loaded)
