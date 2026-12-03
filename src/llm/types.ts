@@ -166,6 +166,13 @@ export type LLMResponseFormat =
 export interface PromptCacheOptions {
   /** Cache lifetime when the provider supports an explicit TTL. */
   ttl?: "5m" | "1h";
+  /**
+   * Lifetime of the markers in the conversation (Anthropic), when it differs from `ttl`, which then holds for the
+   * system prompt (and the tools before it). A long-lived prefix with a short-lived tail: the system prompt stays
+   * cached across long pauses while the conversation, written on every call, pays the cheaper short write. The
+   * API takes it as long as the longer lifetime comes first.
+   */
+  tailTtl?: "5m" | "1h";
 }
 export type PromptCacheSetting = boolean | PromptCacheOptions;
 

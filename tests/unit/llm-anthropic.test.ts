@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   cacheControlFor,
   effortFor,
+  tailCacheControlFor,
   fromWire,
   isAnthropicBaseUrl,
   toWire,
@@ -65,6 +66,17 @@ describe("anthropic wire", () => {
     expect(tail[1]).toMatchObject({ tool_use_id: "b", cache_control: { type: "ephemeral", ttl: "5m" } });
     expect(tail[2]!.cache_control).toBeUndefined();
     expect(toWire(loop, [0, 4], undefined).system[0]!.cache_control).toBeUndefined();
+  });
+
+  it("a tail lifetime marks the conversation shorter than the system prompt, which keeps the longer one first", () => {
+    const setting = { ttl: "1h" as const, tailTtl: "5m" as const };
+    const { system, messages } = toWire(loop, [0, 4], cacheControlFor(setting), tailCacheControlFor(setting));
+    expect(system[0]!.cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
+    const tail = messages[2]!.content as unknown as Array<Record<string, unknown>>;
+    expect(tail[1]).toMatchObject({ cache_control: { type: "ephemeral", ttl: "5m" } });
+    // Without one, the conversation's markers are the system prompt's.
+    expect(tailCacheControlFor({ ttl: "1h" })).toEqual({ type: "ephemeral", ttl: "1h" });
+    expect(tailCacheControlFor(true)).toEqual({ type: "ephemeral" });
   });
 
   it("sends a system prompt in parts as one block per part, each marked, the text unchanged", () => {

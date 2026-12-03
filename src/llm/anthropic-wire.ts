@@ -37,6 +37,12 @@ export function cacheControlFor(setting: PromptCacheSetting | undefined): WireCa
   return setting === true ? { type: "ephemeral" } : { type: "ephemeral", ...(setting.ttl ? { ttl: setting.ttl } : {}) };
 }
 
+/** The marker for the conversation's breakpoints: `tailTtl` when set, else the same as the system prompt's. */
+export function tailCacheControlFor(setting: PromptCacheSetting | undefined): WireCache | undefined {
+  if (!setting || setting === true || !setting.tailTtl) return cacheControlFor(setting);
+  return { type: "ephemeral", ttl: setting.tailTtl };
+}
+
 /** The API's effort levels; `minimal` is the engine's, and the nearest is `low`. */
 export function effortFor(effort: ReasoningEffort | undefined): "low" | "medium" | "high" | "xhigh" | "max" | undefined {
   if (!effort) return undefined;
@@ -74,6 +80,8 @@ export function toWire(
   messages: LLMMessage[],
   breakpoints: readonly number[],
   cache: WireCache | undefined,
+  /** The conversation's markers (a breakpoint past the system prompt); the system prompt's when absent. */
+  tailCache: WireCache | undefined = cache,
 ): { system: WireText[]; messages: WireMessage[] } {
   const system: WireText[] = [];
   const out: WireMessage[] = [];
@@ -145,7 +153,7 @@ export function toWire(
       if ("system" in mark) system[mark.system] = { ...system[mark.system]!, cache_control: cache };
       else {
         const blocks = out[mark.message]!.content as WireBlock[];
-        blocks[mark.block] = { ...blocks[mark.block]!, cache_control: cache } as WireBlock;
+        blocks[mark.block] = { ...blocks[mark.block]!, cache_control: tailCache ?? cache } as WireBlock;
       }
     }
   }
