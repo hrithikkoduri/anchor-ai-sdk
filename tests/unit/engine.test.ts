@@ -105,9 +105,9 @@ describe("agent runtime", () => {
         ],
       },
     });
-    // The turn-scoped phase block is inserted before the final request, so
-    // only the stable system prefix is safe to mark here.
-    expect(phased.seen[0]!.cacheBreakpoints).toEqual([0]);
+    // The turn-scoped phase block goes in before the request and stays put,
+    // so the request (the newest message) carries the second breakpoint.
+    expect(phased.seen[0]!.cacheBreakpoints).toEqual([0, 2]);
   });
 
   it("moves the cache breakpoint onto the newest tool result in a tool loop", async () => {
@@ -124,10 +124,10 @@ describe("agent runtime", () => {
     expect(llm.seen).toHaveLength(3);
     for (const request of llm.seen.slice(1)) {
       const breakpoints = request.cacheBreakpoints ?? [];
-      // The turn-scoped state is last; the newest tool result sits just
-      // before it and carries the breakpoint, so the tool tail is cached.
-      expect(breakpoints).toEqual([0, request.messages.length - 2]);
-      expect(request.messages.at(-2)).toMatchObject({ role: "tool" });
+      // The newest tool result is last and carries the breakpoint, so the
+      // tool tail is cached (the turn-scoped state sits earlier, in place).
+      expect(breakpoints).toEqual([0, request.messages.length - 1]);
+      expect(request.messages.at(-1)).toMatchObject({ role: "tool" });
     }
   });
 
@@ -166,13 +166,15 @@ describe("agent runtime", () => {
     for (const request of llm.seen) {
       expect(toolProtocolBreaks(request.messages)).toEqual([]);
     }
-    // After a tool run the turn-scoped state is the final message.
-    for (const request of llm.seen.slice(1)) {
-      expect(request.messages.at(-2)).toMatchObject({ role: "tool" });
-      expect(request.messages.at(-1)).toMatchObject({
-        role: "user",
-        content: expect.stringContaining("Current phase:"),
-      });
+    // The turn-scoped state is placed once, before the request, and stays
+    // there: each request extends the one before it, so its cache holds.
+    for (const request of llm.seen) {
+      const states = request.messages.filter((m) => m.role === "user" && m.content?.includes("Current phase:"));
+      expect(states).toHaveLength(1);
+    }
+    for (const [index, request] of llm.seen.slice(1).entries()) {
+      const before = llm.seen[index]!.messages;
+      expect(request.messages.slice(0, before.length)).toEqual(before);
     }
   });
 

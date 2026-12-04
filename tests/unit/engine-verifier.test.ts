@@ -475,6 +475,8 @@ describe("engine task contracts", () => {
     expect(contents.slice(1)).toEqual([
       "first",
       "first answer",
+      // The run's turn-scoped state, kept where it was sent (origin runtime).
+      "Current phase: understand",
       "second",
       "second answer",
     ]);

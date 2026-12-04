@@ -1274,30 +1274,45 @@ async function runOne(
               }
             : {}),
         };
-  const forModel = (includeTurn = true): LLMMessage[] => {
-    const out = messages.map((m) => elidedByMessage.get(m) ?? m);
-    if (!includeTurn) return out;
+  /**
+   * The turn-scoped state joins the conversation where it is first sent and
+   * stays there, so every later request (and the next run, which loads it
+   * with the thread) reads it from the prompt cache. Moved to the end of each
+   * request instead, it was the one part never cached: a few thousand tokens
+   * billed in full on every call. A changed state is added again after the
+   * conversation so far; the copy before it stays, as the history it was.
+   * Until the model has answered past it, a copy is rewritten in place.
+   */
+  let turnMessage: LLMMessage | undefined;
+  const placeTurnState = (): void => {
     const turn = turnState();
-    if (turn) {
-      // Tool results must directly follow the assistant turn that called
-      // them, so after a tool run the state goes last. A trailing user
-      // request (or nudge) stays last, with the state just before it. Either
-      // way the previous request is a prefix of this one up to the old block.
-      const last = out[out.length - 1];
-      const insertAt =
-        last?.role === "user" ? Math.max(1, out.length - 1) : out.length;
-      out.splice(insertAt, 0, {
-        role: "user",
-        content: turn,
-      });
+    if (!turn) return;
+    const at = turnMessage ? messages.indexOf(turnMessage) : -1;
+    if (at >= 0 && turnMessage!.content === turn) return;
+    const next: LLMMessage = { role: "user", origin: "runtime", content: turn };
+    turnMessage = next;
+    if (at >= 0 && !messages.slice(at + 1).some((m) => m.role === "assistant")) {
+      messages[at] = next;
+      return;
     }
-    return out;
+    // Tool results must directly follow the assistant turn that called
+    // them, so after a tool run the state goes last. A trailing user
+    // request (or nudge) stays last, with the state just before it.
+    const last = messages[messages.length - 1];
+    const insertAt =
+      last?.role === "user" ? Math.max(1, messages.length - 1) : messages.length;
+    messages.splice(insertAt, 0, next);
+  };
+  const forModel = (includeTurn = true): LLMMessage[] => {
+    if (includeTurn) placeTurnState();
+    return messages.map((m) => elidedByMessage.get(m) ?? m);
   };
   /**
-   * Cache the stable prefix, never the turn-scoped block. The adapter only
-   * emits `cache_control` when the consumer enabled `promptCache`.
+   * Cache the system prompt and the conversation, the turn-scoped state
+   * included (it stays where it was placed). The adapter only emits
+   * `cache_control` when the consumer enabled `promptCache`.
    *
-   * The second breakpoint sits on the newest stable message, tool results
+   * The second breakpoint sits on the newest message, tool results
    * included: in a tool loop the tail is almost all tool results, and a
    * breakpoint held back on the last text message leaves every one of them
    * billed at the full input rate on every call. Only an assistant turn with
@@ -1313,14 +1328,7 @@ async function runOne(
       !!message.content;
     const indexes = new Set<number>();
     if (markable(modelMessages[0])) indexes.add(0);
-    const turn = turnState();
-    const turnIndex = turn
-      ? modelMessages.findIndex(
-          (message) =>
-            message.role === "user" && message.content === turn,
-        )
-      : -1;
-    let end = turnIndex > 0 ? turnIndex - 1 : modelMessages.length - 1;
+    let end = modelMessages.length - 1;
     while (end >= 0 && !markable(modelMessages[end])) end--;
     if (end >= 0) indexes.add(end);
     return [...indexes];

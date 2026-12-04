@@ -103,12 +103,14 @@ describe("prompt blocks", () => {
     );
     expect(firstTurn).toBeGreaterThan(0);
     expect(firstTurn).toBeLessThan(first.length - 1);
-    expect(secondTurn).toBeGreaterThan(firstTurn);
+    // The state stays where it was placed: the second request extends the first.
+    expect(secondTurn).toBe(firstTurn);
+    expect(second.slice(0, first.length)).toEqual(first);
     expect(first[firstTurn]?.content).toContain("Ship the change");
     expect(second[secondTurn]?.content).toContain("Ship the change");
   });
 
-  it("sends an agent's turn context after the history, never in the system message or the saved thread", async () => {
+  it("places an agent's turn context in the conversation once, kept in the thread, never in the system message", async () => {
     const seen: LLMRequest[] = [];
     const llm: LLMClient = {
       model: "fake",
@@ -137,19 +139,45 @@ describe("prompt blocks", () => {
     const [first, second] = [seen[0]!.messages, seen[1]!.messages];
     expect(second[0]).toEqual(first[0]);
     expect(first[0]?.content).not.toContain("Crew busy");
-    // Everything the first run sent before its turn context is the second run's prefix.
+    // The turn context goes in just before the request it came with.
     const firstTurn = first.findIndex((m) => m.content?.includes("Crew busy for 1 min"));
     expect(firstTurn).toBe(first.length - 2);
+    expect(first[firstTurn]).toMatchObject({ role: "user", origin: "runtime" });
     expect(first[firstTurn]?.content).toContain("map: 2 changed files");
-    expect(second.slice(0, firstTurn)).toEqual(first.slice(0, firstTurn));
-    // The first run's request is history now, right after the system message, with no turn context saved beside it.
-    expect(second[1]).toEqual(first.at(-1));
-    expect(second[2]).toMatchObject({ role: "assistant", content: "done" });
+    // It is kept in the thread, so the whole first request is the second run's prefix (its cache holds).
+    expect(second.slice(0, first.length)).toEqual(first);
+    expect(second[first.length]).toMatchObject({ role: "assistant", content: "done" });
+    // The second run places its own, newer one before its request.
     expect(second.at(-2)?.content).toContain("Crew busy for 7 min");
     expect(second.at(-1)).toMatchObject({ role: "user", content: "Second ask" });
-    expect(second.filter((m) => m.content?.includes("Crew busy"))).toHaveLength(1);
     const saved = await store.load("t2");
-    expect(JSON.stringify(saved)).not.toContain("Crew busy");
+    expect(saved?.messages.filter((m) => m.content?.includes("Crew busy")).map((m) => m.origin)).toEqual(["runtime", "runtime"]);
+  });
+
+  it("adds a changed turn context after the conversation so far, keeping the copy before it", async () => {
+    const seen: LLMRequest[] = [];
+    let state = "crew idle";
+    const llm: LLMClient = {
+      model: "fake",
+      complete: async () => response("done"),
+      stream: async (request, onDelta) => {
+        seen.push(request);
+        if (seen.length === 1) {
+          state = "crew busy";
+          return response("", [{ id: "c1", name: "probe", arguments: "{}" }]);
+        }
+        onDelta("done");
+        return response("done");
+      },
+    };
+    const changing: Agent = { ...agent, strategy: { ...agent.strategy, turnContext: () => state } };
+    await runAgent(userTurn("Go"), { llm, agent: changing });
+
+    const [first, second] = [seen[0]!.messages, seen[1]!.messages];
+    // The first request is untouched in the second (the cache holds); the new state follows the tool result.
+    expect(second.slice(0, first.length)).toEqual(first);
+    expect(second.at(-2)).toMatchObject({ role: "tool" });
+    expect(second.at(-1)).toMatchObject({ role: "user", origin: "runtime", content: "crew busy" });
   });
 
   it("sends a system prompt given in parts as one message, joined, with where each part ends", async () => {
