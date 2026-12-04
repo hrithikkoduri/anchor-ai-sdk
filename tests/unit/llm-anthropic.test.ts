@@ -8,7 +8,6 @@ import {
   toWire,
   toolChoiceFor,
   usageFrom,
-  anthropicPrice,
 } from "../../src/llm/anthropic-wire.js";
 import { AnthropicClient } from "../../src/llm/anthropic.js";
 import { createLLMClient } from "../../src/llm/index.js";
@@ -108,19 +107,57 @@ describe("anthropic wire", () => {
   it("counts cache reads and writes into the prompt and prices them", () => {
     const usage = usageFrom(
       { input_tokens: 1_000, cache_read_input_tokens: 90_000, cache_creation_input_tokens: 9_000, output_tokens: 2_000 } as never,
-      anthropicPrice("claude-opus-5-5"),
+      { in: 4, out: 20, cacheRead: 0.2 },
     );
     expect(usage).toMatchObject({ promptTokens: 100_000, cachedTokens: 90_000, completionTokens: 2_000 });
     // 1k*4 + 90k*0.2 + 9k*4*1.25 + 2k*20, per million
     expect(usage.costUsd).toBeCloseTo((4_000 + 18_000 + 45_000 + 40_000) / 1_000_000, 9);
   });
 
-  it("takes Haiku's long-context tier above 100K prompt tokens", () => {
-    const price = anthropicPrice("claude-haiku-5-5");
-    const small = usageFrom({ input_tokens: 50_000, output_tokens: 0 } as never, price);
-    const large = usageFrom({ input_tokens: 150_000, output_tokens: 0 } as never, price);
-    expect(small.costUsd).toBeCloseTo(50_000 * 0.1 / 1_000_000, 9);
-    expect(large.costUsd).toBeCloseTo(150_000 * 0.5 / 1_000_000, 9);
+  const haiku = { in: 0.1, out: 0.5, cacheRead: 0.01, cacheWrite: 0.125, longContext: { above: 100_000, in: 0.5, out: 2.5, cacheRead: 0.05, cacheWrite: 0.625 } };
+
+  it("takes a long-context tier above its threshold, cache reads and writes counted into the prompt", () => {
+    const small = usageFrom({ input_tokens: 50_000, output_tokens: 0 } as never, haiku);
+    const edge = usageFrom({ input_tokens: 10_000, cache_read_input_tokens: 90_000, output_tokens: 0 } as never, haiku);
+    const large = usageFrom({ input_tokens: 691, cache_read_input_tokens: 135_633, output_tokens: 684 } as never, haiku);
+    expect(small.costUsd).toBeCloseTo((50_000 * 0.1) / 1_000_000, 12);
+    expect(edge.costUsd).toBeCloseTo((10_000 * 0.1 + 90_000 * 0.01) / 1_000_000, 12);
+    // 691 × 0.50 + 135,633 × 0.05 + 684 × 2.50
+    expect(large.costUsd).toBeCloseTo(0.00883715, 12);
+  });
+
+  it("prices a five-minute cache write at the caller's rate", () => {
+    const usage = usageFrom({ input_tokens: 0, cache_creation_input_tokens: 120_000, output_tokens: 0 } as never, haiku);
+    expect(usage.costUsd).toBeCloseTo((120_000 * 0.625) / 1_000_000, 12);
+  });
+
+  it("prices a call at the flat options createLLMClient was given, long-context tier included", async () => {
+    const client = createLLMClient({
+      baseUrl: "https://api.anthropic.com",
+      apiKey: "k",
+      model: "claude-haiku-5-5",
+      priceInPerMTok: 0.1,
+      priceOutPerMTok: 0.5,
+      priceCacheReadPerMTok: 0.01,
+      priceCacheWritePerMTok: 0.125,
+      priceLongContext: { abovePromptTokens: 100_000, inPerMTok: 0.5, outPerMTok: 2.5, cacheReadPerMTok: 0.05, cacheWritePerMTok: 0.625 },
+    });
+    const message = {
+      model: "claude-haiku-5-5",
+      content: [{ type: "text", text: "ok" }],
+      stop_reason: "end_turn",
+      usage: { input_tokens: 691, cache_read_input_tokens: 135_633, output_tokens: 684 },
+    };
+    // The wire is stubbed: one stream that yields nothing and ends with `message`.
+    (client as unknown as { client: unknown }).client = {
+      beta: { messages: { stream: () => ({ async *[Symbol.asyncIterator]() {}, finalMessage: async () => message }) } },
+    };
+    const response = await client.complete({ messages: [{ role: "user", content: "hi" }] });
+    expect(response.usage.costUsd).toBeCloseTo(0.00883715, 12);
+  });
+
+  it("leaves a call unpriced when the caller gave no price", () => {
+    expect(usageFrom({ input_tokens: 1_000, output_tokens: 1_000 } as never, undefined).costUsd).toBeUndefined();
   });
 
   it("reads text, thinking to replay, and tool calls off a response", () => {
