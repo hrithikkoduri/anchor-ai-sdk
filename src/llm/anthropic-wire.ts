@@ -185,24 +185,20 @@ export function toolChoiceFor(choice: LLMRequest["toolChoice"]): Anthropic.Beta.
   return choice === "none" ? { type: "none" } : undefined;
 }
 
-/** USD per million tokens. The Messages API reports no prices, so the list prices live here; explicit options win. */
+/**
+ * USD per million tokens, from the caller: the Messages API reports no prices
+ * and the SDK keeps no list, so a client given none leaves calls unpriced.
+ */
 export interface AnthropicPrice {
   in: number;
   out: number;
-  cacheRead: number;
-  /** A higher tier for prompts above `above` tokens (Haiku 5.5). */
-  longContext?: { above: number; in: number; out: number; cacheRead: number };
+  /** Default 0.1x input. */
+  cacheRead?: number;
+  /** A five-minute cache write. Default 1.25x input; a one-hour write is always 2x input. */
+  cacheWrite?: number;
+  /** Rates for the whole call once its prompt (cache reads and writes included) is over `above` tokens, as Haiku 5.5 is priced. */
+  longContext?: { above: number; in: number; out: number; cacheRead?: number; cacheWrite?: number };
 }
-
-const PRICES: Record<string, AnthropicPrice> = {
-  "claude-fable-5-2": { in: 8, out: 40, cacheRead: 0.2 },
-  "claude-opus-5-5": { in: 4, out: 20, cacheRead: 0.2 },
-  "claude-sonnet-5-5": { in: 2, out: 10, cacheRead: 0.1 },
-  // Above 100K prompt tokens Haiku 5.5 is $0.50 / $2.50; its cache read there is taken at the usual 0.1x.
-  "claude-haiku-5-5": { in: 0.1, out: 0.5, cacheRead: 0.01, longContext: { above: 100_000, in: 0.5, out: 2.5, cacheRead: 0.05 } },
-};
-
-export const anthropicPrice = (model: string): AnthropicPrice | undefined => PRICES[model];
 
 /** Usage as the engine counts it: prompt = uncached + cache reads + cache writes, so a cache hit rate reads the same as everywhere else. */
 export function usageFrom(usage: WireResponse["usage"], price: AnthropicPrice | undefined): LLMUsage {
@@ -218,11 +214,14 @@ export function usageFrom(usage: WireResponse["usage"], price: AnthropicPrice | 
   };
   if (!price) return out;
   const tier = price.longContext && prompt > price.longContext.above ? price.longContext : price;
-  // Writes: 1.25x input for the 5-minute TTL, 2x for one hour.
   const write1h = usage.cache_creation?.ephemeral_1h_input_tokens ?? 0;
   const write5m = write - write1h;
   out.costUsd =
-    (uncached * tier.in + read * tier.cacheRead + write5m * tier.in * 1.25 + write1h * tier.in * 2 + out.completionTokens * tier.out) /
+    (uncached * tier.in +
+      read * (tier.cacheRead ?? tier.in * 0.1) +
+      write5m * (tier.cacheWrite ?? tier.in * 1.25) +
+      write1h * tier.in * 2 +
+      out.completionTokens * tier.out) /
     1_000_000;
   return out;
 }

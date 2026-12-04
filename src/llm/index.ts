@@ -12,7 +12,7 @@ import {
 import type { LLMClient } from "./types.js";
 import { AnthropicClient } from "./anthropic.js";
 import { OpenAIResponsesClient } from "./openai-responses.js";
-import { isAnthropicBaseUrl } from "./anthropic-wire.js";
+import { isAnthropicBaseUrl, type AnthropicPrice } from "./anthropic-wire.js";
 
 export * from "./types.js";
 export * from "./structured.js";
@@ -21,7 +21,7 @@ export { OpenAICompatibleClient, LLMApiError, StreamDroppedError } from "./opena
 export type { OpenAICompatibleOptions } from "./openai-compatible.js";
 export { OpenAIResponsesClient, type OpenAIResponsesOptions } from "./openai-responses.js";
 export { AnthropicClient, type AnthropicClientOptions } from "./anthropic.js";
-export { anthropicPrice, isAnthropicBaseUrl, type AnthropicPrice } from "./anthropic-wire.js";
+export { isAnthropicBaseUrl, type AnthropicPrice } from "./anthropic-wire.js";
 
 export interface LLMOptions {
   baseUrl: string;
@@ -57,8 +57,33 @@ export interface LLMOptions {
    * endpoint drops the model's reasoning, such as Amazon Ergo on Bedrock).
    */
   api?: "chat" | "responses";
-  /** USD per million input tokens written to the cache (Responses only); falls back to priceInPerMTok. */
+  /** USD per million input tokens written to the cache (Responses and Anthropic); falls back to their own default. */
   priceCacheWritePerMTok?: number;
+  /** Higher rates for a call whose prompt is over `abovePromptTokens` (Anthropic only: Haiku 5.5 over 100K). */
+  priceLongContext?: { abovePromptTokens: number; inPerMTok: number; outPerMTok: number; cacheReadPerMTok?: number; cacheWritePerMTok?: number };
+}
+
+/** The Anthropic client's price from the flat options; none without both an input and an output rate. */
+function anthropicPriceFrom(opts: LLMOptions): AnthropicPrice | undefined {
+  if (opts.priceInPerMTok === undefined || opts.priceOutPerMTok === undefined) return undefined;
+  const long = opts.priceLongContext;
+  return {
+    in: opts.priceInPerMTok,
+    out: opts.priceOutPerMTok,
+    ...(opts.priceCacheReadPerMTok !== undefined ? { cacheRead: opts.priceCacheReadPerMTok } : {}),
+    ...(opts.priceCacheWritePerMTok !== undefined ? { cacheWrite: opts.priceCacheWritePerMTok } : {}),
+    ...(long
+      ? {
+          longContext: {
+            above: long.abovePromptTokens,
+            in: long.inPerMTok,
+            out: long.outPerMTok,
+            ...(long.cacheReadPerMTok !== undefined ? { cacheRead: long.cacheReadPerMTok } : {}),
+            ...(long.cacheWritePerMTok !== undefined ? { cacheWrite: long.cacheWritePerMTok } : {}),
+          },
+        }
+      : {}),
+  };
 }
 
 export function createLLMClient(opts: LLMOptions): LLMClient {
@@ -73,15 +98,14 @@ export function createLLMClient(opts: LLMOptions): LLMClient {
   // Anthropic's own endpoint gets the native client: caching, effort and
   // thinking only work there.
   if (isAnthropicBaseUrl(opts.baseUrl)) {
+    const price = anthropicPriceFrom(opts);
     return new AnthropicClient({
       baseUrl: opts.baseUrl,
       apiKey: opts.apiKey,
       model: opts.model,
       ...(opts.promptCache !== undefined ? { promptCache: opts.promptCache } : {}),
       ...(opts.reasoningEffort !== undefined ? { reasoningEffort: opts.reasoningEffort } : {}),
-      ...(opts.priceInPerMTok !== undefined ? { priceInPerMTok: opts.priceInPerMTok } : {}),
-      ...(opts.priceOutPerMTok !== undefined ? { priceOutPerMTok: opts.priceOutPerMTok } : {}),
-      ...(opts.priceCacheReadPerMTok !== undefined ? { priceCacheReadPerMTok: opts.priceCacheReadPerMTok } : {}),
+      ...(price ? { price } : {}),
     });
   }
   if (opts.api === "responses") {

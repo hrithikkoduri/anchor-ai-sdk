@@ -13,7 +13,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import {
   anthropicOrigin,
-  anthropicPrice,
   cacheControlFor,
   effortFor,
   fromWire,
@@ -44,10 +43,8 @@ export interface AnthropicClientOptions {
   promptCache?: PromptCacheSetting;
   /** Default effort; a request's `reasoningEffort` wins. Unset: the model's default. */
   reasoningEffort?: ReasoningEffort;
-  /** Price overrides; otherwise the list price for the model (anthropic-wire.ts). */
-  priceInPerMTok?: number;
-  priceOutPerMTok?: number;
-  priceCacheReadPerMTok?: number;
+  /** What a call costs (USD per million tokens), Haiku 5.5's long-context tier included; unset leaves calls unpriced. */
+  price?: AnthropicPrice;
   /** Output ceiling when a request sets none. Default 32000. */
   maxTokens?: number;
   /** A stream that dies mid-answer is the same call made again, up to this many times. Default 2. */
@@ -73,11 +70,7 @@ export class AnthropicClient implements LLMClient {
       maxRetries: opts.maxRetries ?? 2,
       ...(opts.timeoutMs !== undefined ? { timeout: opts.timeoutMs } : {}),
     });
-    const list = anthropicPrice(opts.model);
-    this.price =
-      opts.priceInPerMTok !== undefined && opts.priceOutPerMTok !== undefined
-        ? { in: opts.priceInPerMTok, out: opts.priceOutPerMTok, cacheRead: opts.priceCacheReadPerMTok ?? opts.priceInPerMTok * 0.1 }
-        : list;
+    this.price = opts.price;
   }
 
   complete(req: LLMRequest, opts?: { signal?: AbortSignal }): Promise<LLMResponse> {
