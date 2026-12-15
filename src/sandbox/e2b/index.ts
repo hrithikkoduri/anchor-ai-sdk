@@ -329,11 +329,17 @@ export class E2BSandbox implements Sandbox {
         if (error instanceof CommandExitError) {
           finished = finish(error.exitCode);
         } else {
+          // Lost: the sandbox was paused, killed or gone mid-stream. Its output
+          // ends and its timer and listener go, as on an exit; wait() rejects.
+          finished = finish(-1);
           throw error;
         }
       }
       return finished;
     })();
+    // A caller that only reads the output never asks how it ended: the loss
+    // must not surface as an unhandled rejection (it ends a Node process).
+    exitPromise.catch(() => undefined);
     return {
       id: String(handle.pid),
       stdout,
