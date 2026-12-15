@@ -95,7 +95,13 @@ export interface ProcessHandle {
   /** Readable output streams. Both are always present. */
   readonly stdout: AsyncIterable<Uint8Array>;
   readonly stderr: AsyncIterable<Uint8Array>;
-  /** Resolves on exit; rejects only on transport failure. */
+  /**
+   * Resolves on exit; rejects only on transport failure (the process could not
+   * run, or was lost with its sandbox: paused, killed or gone). Either way
+   * `stdout` and `stderr` end first, so a reader never waits forever, and a
+   * rejection nobody waits for is never an unhandled one. A backend whose
+   * transport cannot tell a loss from an exit (Heyo) resolves with exitCode -1.
+   */
   wait(): Promise<{ exitCode: number; signal?: string; timedOut: boolean }>;
   /** Kill the process group where possible. Idempotent. */
   kill(signal?: "SIGTERM" | "SIGKILL"): Promise<boolean>;
