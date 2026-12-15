@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { local } from "../../src/sandbox/local/index.js";
 
 const roots: string[] = [];
@@ -65,5 +65,36 @@ describe("LocalSandbox.openProcess", () => {
     await box.destroy();
     const exit = await handle.wait();
     expect(exit.exitCode).not.toBe(0);
+  });
+
+  it("ends a process that could not run: its output ends, its wait rejects, its slot is freed", async () => {
+    const box = await sandbox();
+    const handle = await box.openProcess!("anchor-no-such-binary", []);
+    // A reader that reads to the end first, and never waits forever.
+    expect(await collect(handle.stdout)).toBe("");
+    await expect(handle.wait()).rejects.toThrow(/ENOENT/);
+    // All eight slots are free again.
+    const more = await Promise.all(Array.from({ length: 8 }, () => box.openProcess!("true", [])));
+    await Promise.all(more.map((one) => one.wait()));
+    await box.destroy();
+  });
+
+  it("never leaves a failure unhandled when nobody asks how it ended", async () => {
+    const box = await sandbox();
+    const handle = await box.openProcess!("anchor-no-such-binary", []);
+    expect(await collect(handle.stdout)).toBe("");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await box.destroy();
+  });
+
+  it("stops listening to its abort signal once it has ended", async () => {
+    const box = await sandbox();
+    const controller = new AbortController();
+    const removed = vi.spyOn(controller.signal, "removeEventListener");
+    const handle = await box.openProcess!("true", [], { signal: controller.signal });
+    expect((await handle.wait()).timedOut).toBe(false);
+    // A long-lived signal (a whole run's) must not keep every ended process alive through its listener.
+    expect(removed).toHaveBeenCalledWith("abort", expect.any(Function));
+    await box.destroy();
   });
 });

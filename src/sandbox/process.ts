@@ -66,6 +66,8 @@ export class ChildProcessHandle implements ProcessHandle {
   private killed = false;
   private readonly timer: ReturnType<typeof setTimeout> | undefined;
   private readonly onAbort: (() => void) | undefined;
+  private signal: AbortSignal | undefined;
+  private released = false;
 
   constructor(
     readonly id: string,
@@ -84,12 +86,18 @@ export class ChildProcessHandle implements ProcessHandle {
 
     this.exitPromise = new Promise((resolve, reject) => {
       this.child.once("error", (error) => {
+        // The process could not run or was lost: its output ends and its
+        // timer and listener go, as on an exit; wait() rejects.
         this.out.close();
         this.err.close();
+        this.release();
         reject(error);
       });
       this.resolveWait = resolve;
     });
+    // A caller that only reads the output never asks how it ended: a failure
+    // must not surface as an unhandled rejection (it ends a Node process).
+    this.exitPromise.catch(() => undefined);
 
     const timeoutSecs = opts.timeoutSecs ?? 3600;
     this.timer = setTimeout(() => {
@@ -103,6 +111,7 @@ export class ChildProcessHandle implements ProcessHandle {
         void this.kill("SIGKILL");
       };
       this.onAbort = abort;
+      this.signal = opts.signal;
       if (opts.signal.aborted) abort();
       else opts.signal.addEventListener("abort", abort, { once: true });
     }
@@ -126,9 +135,17 @@ export class ChildProcessHandle implements ProcessHandle {
       ...(signal ? { signal } : {}),
       timedOut: this.timedOut,
     };
-    if (this.timer) clearTimeout(this.timer);
-    this.onClose?.();
+    this.release();
     this.resolveWait?.(this.exit);
+  }
+
+  /** However it ended: the deadline, the abort listener and the sandbox's slot are given back, once. */
+  private release(): void {
+    if (this.released) return;
+    this.released = true;
+    if (this.timer) clearTimeout(this.timer);
+    if (this.onAbort) this.signal?.removeEventListener("abort", this.onAbort);
+    this.onClose?.();
   }
 
   async write(data: string | Uint8Array): Promise<void> {
