@@ -100,9 +100,12 @@ export class StathmosClient {
     await this.request("DELETE", `/v1/machines/${id}`);
   }
 
-  /** Saves memory to disk and stops the machine; the next call wakes it. */
-  pause(id: string): Promise<MachineRecord> {
-    return this.json("POST", `/v1/machines/${id}/pause`);
+  /**
+   * Saves memory to disk and stops the machine; the next call wakes it. Refused (409) while a
+   * command runs, unless `force`, which cuts it off.
+   */
+  pause(id: string, opts: { force?: boolean } = {}): Promise<MachineRecord> {
+    return this.json("POST", `/v1/machines/${id}/pause${opts.force ? "?force=true" : ""}`);
   }
 
   resume(id: string): Promise<MachineRecord> {

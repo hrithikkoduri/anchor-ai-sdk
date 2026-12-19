@@ -62,13 +62,10 @@ export function stathmos(cfg: StathmosSandboxConfig): SandboxProvider {
     adopt: (handle, spec = {}) => new StathmosSandbox({ ...spec, adopt: handle.id }, cfg),
     isGone: (error) => error instanceof SandboxGoneError,
     // Memory to disk, Firecracker stopped: the host's memory is free until the next call.
+    // The product decided the sandbox is unused (as E2B's pause, unconditional): open streams such
+    // as a file watcher are cut, and reconnect after the next wake.
     suspend: async (handle) => {
-      try {
-        await client.pause(handle.id);
-      } catch (err) {
-        // 409: a command or request is in progress, so it is not idle; the daemon pauses it later.
-        if (!(err instanceof StathmosError && err.status === 409)) throw err;
-      }
+      await client.pause(handle.id, { force: true });
     },
     release: async (handle) => {
       try {
