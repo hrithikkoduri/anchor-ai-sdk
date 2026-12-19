@@ -64,7 +64,12 @@ export function stathmos(cfg: StathmosSandboxConfig): SandboxProvider {
     isGone: (error) => error instanceof SandboxGoneError,
     // Memory to disk, Firecracker stopped: the host's memory is free until the next call.
     suspend: async (handle) => {
-      await client.pause(handle.id);
+      try {
+        await client.pause(handle.id);
+      } catch (err) {
+        // 409: a command or request is in progress, so it is not idle; the daemon pauses it later.
+        if (!(err instanceof StathmosError && err.status === 409)) throw err;
+      }
     },
     release: async (handle) => {
       try {
@@ -271,8 +276,9 @@ export class StathmosSandbox implements Sandbox {
     }
     this.destroyed = true;
     if (this.spec.keep || this.spec.retain) {
-      // Keep it: pause frees the host's memory; adopt() wakes it exactly as it was.
-      await this.client.pause(this.id).catch(() => undefined);
+      // Keep it running: letting go of a handle is not idleness. Another holder (a run, the
+      // dashboard) may be using the same machine right now; the daemon pauses it once it is
+      // really idle, and the product can suspend it explicitly through the provider.
       process.stderr.write(`${this.spec.keep ? "keeping sandbox for debugging" : "retained sandbox for thread continuation"}: ${this.id}\n`);
       return;
     }
