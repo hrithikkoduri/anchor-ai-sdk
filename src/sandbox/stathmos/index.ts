@@ -5,12 +5,11 @@
  *   - lifecycle: create (from a template snapshot, about a second) → exec → destroy, or pause
  *     when the sandbox is retained; adopt wakes the same machine with its memory intact
  *   - commands go straight to the daemon, which holds the call open as long as the command runs;
- *     only `backgroundAfterSecs` uses guest-side jobs (the same receipts as the Heyo backend)
+ *     with `backgroundAfterSecs` a long one comes back as a daemon job (no polling the machine)
  *   - processes stream over a WebSocket; stdin, signals and exit codes are real
  *   - checkpoints are plain git commits, like the other backends
  */
 import { randomUUID } from "node:crypto";
-import { HeyoGuestExecutor } from "../heyo/exec.js";
 import { ByteQueue } from "../process.js";
 import type { ProviderHealth, SandboxProvider } from "../provider.js";
 import { checkpointVia, hasChangesFromVia, reservedScratchPrepCommand, type GitAccess } from "../git.js";
@@ -27,7 +26,7 @@ import {
   type Sandbox,
   type SandboxSpec,
 } from "../types.js";
-import { StathmosClient, StathmosError, type ProcessFrame, type ProcessInput } from "./client.js";
+import { StathmosClient, StathmosError, type ExecReply, type ProcessFrame, type ProcessInput } from "./client.js";
 
 export { StathmosClient, StathmosError } from "./client.js";
 export type { MachineRecord, CreateMachine, ExecRequest, ExecReply } from "./client.js";
@@ -102,7 +101,6 @@ export class StathmosSandbox implements Sandbox {
   readonly scratch = "/workspace/.anchor";
 
   private readonly client: StathmosClient;
-  private readonly executor: HeyoGuestExecutor;
   private readonly processes = new Map<string, ProcessHandle>();
   private started = false;
   private destroyed = false;
@@ -114,11 +112,6 @@ export class StathmosSandbox implements Sandbox {
     this.id = spec.adopt ?? newSandboxId();
     this.workspace = spec.workspacePath ?? "/workspace/repo";
     this.client = new StathmosClient(cfg.url, cfg.token);
-    // Background jobs only: short control commands read the job's receipt files.
-    this.executor = new HeyoGuestExecutor(async (command, env) => {
-      const reply = await this.client.exec(this.id, { cmd: command, env, timeout_secs: 30 });
-      return { exit_code: reply.exit_code, stdout: reply.stdout, stderr: reply.stderr, output: reply.stdout + reply.stderr };
-    });
   }
 
   async start(): Promise<void> {
@@ -236,17 +229,29 @@ export class StathmosSandbox implements Sandbox {
 
   async pollJob(jobId: string, meta?: { startedAt?: number; timeoutSecs?: number }): Promise<ExecResult | undefined> {
     this.assertUsable();
-    return this.executor.poll(jobId, meta);
+    try {
+      const state = await this.client.job(this.id, jobId);
+      if (state.status === "running") return undefined;
+      if (state.status === "done") return toResult(state.result);
+      return unknownResult(`background job ${jobId} failed: ${state.error}`, meta?.startedAt);
+    } catch (err) {
+      if (err instanceof StathmosError && err.status === 404) {
+        return unknownResult(`background job ${jobId} is unknown (its result was already collected, or the daemon restarted)`, meta?.startedAt);
+      }
+      throw err;
+    }
   }
 
   async killJob(jobId: string): Promise<boolean> {
     this.assertUsable();
-    return this.executor.kill(jobId);
+    return this.client.killJob(this.id, jobId);
   }
 
   async killAllJobs(): Promise<number> {
     this.assertUsable();
-    return this.executor.killAll();
+    let killed = 0;
+    for (const job of await this.client.runningJobs(this.id)) if (await this.client.killJob(this.id, job)) killed++;
+    return killed;
   }
 
   async checkpoint(message: string, opts?: { push?: string }): Promise<Checkpoint> {
@@ -270,10 +275,6 @@ export class StathmosSandbox implements Sandbox {
       await handle.wait().catch(() => undefined);
     }
     this.processes.clear();
-    if (this.executor.hasJobs()) {
-      process.stderr.write(`deferring sandbox pause: background job still running on ${this.id}\n`);
-      return;
-    }
     this.destroyed = true;
     if (this.spec.keep || this.spec.retain) {
       // Keep it running: letting go of a handle is not idleness. Another holder (a run, the
@@ -300,35 +301,33 @@ export class StathmosSandbox implements Sandbox {
     const timeoutSecs = clampTimeout(opts.timeoutSecs);
     const cwd = opts.cwd ?? "/";
     const env = { ...this.spec.env, ...opts.env };
-    if (opts.backgroundAfterSecs !== undefined) {
-      const wrapped = `timeout -k 5 ${timeoutSecs} bash -c ${shq(`cd ${shq(cwd)} && ${command}`)}`;
-      const result = await this.executor.run(wrapped, timeoutSecs, env, { concurrent: opts.concurrent, backgroundAfterSecs: opts.backgroundAfterSecs });
-      if (result.background) this.spec.retain = true;
-      return result;
-    }
     const started = Date.now();
     try {
-      const reply = await this.client.exec(this.id, { cmd: command, cwd, env, timeout_secs: timeoutSecs });
-      return {
-        exitCode: reply.exit_code,
-        stdout: reply.stdout,
-        stderr: reply.stderr,
-        output: reply.stdout + reply.stderr,
-        timedOut: reply.timed_out,
-        durationMs: reply.duration_ms,
-      };
+      const reply = await this.client.execOrJob(this.id, {
+        cmd: command,
+        cwd,
+        env,
+        timeout_secs: timeoutSecs,
+        ...(opts.backgroundAfterSecs !== undefined ? { background_after_secs: opts.backgroundAfterSecs } : {}),
+      });
+      if ("background" in reply) {
+        // A detached job lives in the daemon, which keeps the machine awake while it runs.
+        this.spec.retain = true;
+        const after = opts.backgroundAfterSecs ?? 0;
+        return {
+          exitCode: -1,
+          stdout: "",
+          stderr: "",
+          output: `Command still running after ${after}s; moved to the background (${reply.background.job_id}).`,
+          timedOut: false,
+          durationMs: Date.now() - started,
+          background: { jobId: reply.background.job_id },
+        };
+      }
+      return toResult(reply);
     } catch (err) {
       if (err instanceof StathmosError && err.status === 404) throw new SandboxGoneError(`sandbox ${this.id} no longer exists`, this.id);
-      const message = `Execution request failed; command completion is unknown: ${err instanceof Error ? err.message : String(err)}`;
-      return {
-        exitCode: -1,
-        stdout: "",
-        stderr: message,
-        output: message,
-        timedOut: false,
-        durationMs: Date.now() - started,
-        failure: { kind: "transport", completion: "unknown", message },
-      };
+      return unknownResult(`Execution request failed; command completion is unknown: ${err instanceof Error ? err.message : String(err)}`, started);
     }
   }
 
@@ -393,6 +392,29 @@ export class StathmosSandbox implements Sandbox {
       if (checkout.exitCode !== 0) throw new Error(`git checkout ${this.spec.ref} failed: ${checkout.output.trim()}`);
     }
   }
+}
+
+function toResult(reply: ExecReply): ExecResult {
+  return {
+    exitCode: reply.exit_code,
+    stdout: reply.stdout,
+    stderr: reply.stderr,
+    output: reply.stdout + reply.stderr,
+    timedOut: reply.timed_out,
+    durationMs: reply.duration_ms,
+  };
+}
+
+function unknownResult(message: string, startedAt?: number): ExecResult {
+  return {
+    exitCode: -1,
+    stdout: "",
+    stderr: message,
+    output: message,
+    timedOut: false,
+    durationMs: startedAt ? Date.now() - startedAt : 0,
+    failure: { kind: "transport", completion: "unknown", message },
+  };
 }
 
 /** The host of an https repo URL — credentials apply there; ssh/other → undefined. */

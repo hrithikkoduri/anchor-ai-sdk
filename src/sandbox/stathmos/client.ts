@@ -28,6 +28,8 @@ export interface ExecRequest {
   cwd?: string;
   env?: Record<string, string>;
   timeout_secs?: number;
+  /** Answer with a job id if still running after this many seconds; the command keeps running. */
+  background_after_secs?: number;
 }
 
 export interface ExecReply {
@@ -38,6 +40,12 @@ export interface ExecReply {
   timed_out: boolean;
   duration_ms: number;
 }
+
+/** A command that outlived its request: still running, or its result (handed over once). */
+export type JobState =
+  | { status: "running"; started_ms_ago: number }
+  | { status: "done"; result: ExecReply }
+  | { status: "failed"; error: string };
 
 /** What the agent sends on a process stream. Bytes are base64. */
 export type ProcessFrame =
@@ -103,6 +111,23 @@ export class StathmosClient {
 
   exec(id: string, body: ExecRequest): Promise<ExecReply> {
     return this.json("POST", `/v1/machines/${id}/exec`, body);
+  }
+
+  /** Like exec, but a command still running after `background_after_secs` comes back as a job. */
+  execOrJob(id: string, body: ExecRequest): Promise<ExecReply | { background: { job_id: string } }> {
+    return this.json("POST", `/v1/machines/${id}/exec`, body);
+  }
+
+  job(id: string, job: string): Promise<JobState> {
+    return this.json("GET", `/v1/machines/${id}/jobs/${job}`);
+  }
+
+  async killJob(id: string, job: string): Promise<boolean> {
+    return (await this.json<{ killed: boolean }>("DELETE", `/v1/machines/${id}/jobs/${job}`)).killed;
+  }
+
+  async runningJobs(id: string): Promise<string[]> {
+    return (await this.json<{ running: string[] }>("GET", `/v1/machines/${id}/jobs`)).running;
   }
 
   async readFile(id: string, path: string): Promise<Uint8Array> {
