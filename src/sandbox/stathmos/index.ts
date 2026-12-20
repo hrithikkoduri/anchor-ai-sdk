@@ -29,7 +29,7 @@ import {
 import { StathmosClient, StathmosError, type ExecReply, type ProcessFrame, type ProcessInput } from "./client.js";
 
 export { StathmosClient, StathmosError } from "./client.js";
-export type { MachineRecord, CreateMachine, ExecRequest, ExecReply } from "./client.js";
+export type { MachineRecord, CreateMachine, ExecRequest, ExecReply, TemplateRecord } from "./client.js";
 
 export interface StathmosSandboxConfig {
   /** The daemon's address, e.g. http://127.0.0.1:7070. */
@@ -95,7 +95,9 @@ export class StathmosSandbox implements Sandbox {
   readonly backend = "stathmos" as const;
   readonly id: string;
   readonly workspace: string;
-  readonly scratch = "/workspace/.anchor";
+  // On the workspace disk (/home/user), so a rebase onto a newer template keeps them, as E2B's
+  // layout does.
+  readonly scratch = "/home/user/.anchor";
 
   private readonly client: StathmosClient;
   private readonly processes = new Map<string, ProcessHandle>();
@@ -107,7 +109,7 @@ export class StathmosSandbox implements Sandbox {
     private readonly cfg: StathmosSandboxConfig,
   ) {
     this.id = spec.adopt ?? newSandboxId();
-    this.workspace = spec.workspacePath ?? "/workspace/repo";
+    this.workspace = spec.workspacePath ?? "/home/user/repo";
     this.client = new StathmosClient(cfg.url, cfg.token);
   }
 

@@ -13,6 +13,20 @@ export interface MachineRecord {
   created_at: number;
   /** How long the last start or wake took inside the daemon. */
   last_start_ms: number | null;
+  /** It has a workspace disk of its own at /home/user, kept across a rebase. */
+  workspace?: boolean;
+  /** Which build of its template its system disk came from. */
+  template_build?: string | null;
+}
+
+export interface TemplateRecord {
+  name: string;
+  disk_mib: number;
+  snapshots: string[];
+  /** This build of the template: changes each time it is built again. */
+  build: string | null;
+  /** Machines made from it get a workspace disk that a rebase keeps. */
+  home_disk: boolean;
 }
 
 export interface CreateMachine {
@@ -94,6 +108,18 @@ export class StathmosClient {
 
   listMachines(): Promise<MachineRecord[]> {
     return this.json("GET", "/v1/machines");
+  }
+
+  listTemplates(): Promise<TemplateRecord[]> {
+    return this.json("GET", "/v1/templates");
+  }
+
+  /**
+   * Moves a machine onto the current build of its template (or of `template`): a new system disk,
+   * the same workspace disk. Running processes end; files in /home/user stay.
+   */
+  rebase(id: string, options: { template?: string; force?: boolean } = {}): Promise<MachineRecord> {
+    return this.json("POST", `/v1/machines/${id}/rebase`, options);
   }
 
   async deleteMachine(id: string): Promise<void> {
