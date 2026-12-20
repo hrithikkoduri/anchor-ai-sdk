@@ -98,6 +98,7 @@
     "node": ">=20"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "~1.8.0"
+    "@anthropic-ai/sdk": "~1.8.0",
+    "stathmos": "^0.1.0"
   }
 }
