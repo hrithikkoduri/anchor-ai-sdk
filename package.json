@@ -1,6 +1,6 @@
 {
   "name": "anchor-ai-sdk",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "description": "Loop-first, sandbox-first agent harness SDK: engine, tools, LLM client, sandbox adapters.",
   "type": "module",
   "license": "MIT",
@@ -45,6 +45,10 @@
     "./sandbox/e2b": {
       "types": "./dist/sandbox/e2b/index.d.ts",
       "default": "./dist/sandbox/e2b/index.js"
+    },
+    "./sandbox/stathmos": {
+      "types": "./dist/sandbox/stathmos/index.d.ts",
+      "default": "./dist/sandbox/stathmos/index.js"
     },
     "./lsp": {
       "types": "./dist/lsp/index.d.ts",
