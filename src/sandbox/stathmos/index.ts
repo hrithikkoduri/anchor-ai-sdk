@@ -2,6 +2,8 @@
  * StathmosSandbox — the `Sandbox` interface on Stathmos machines: Firecracker microVMs that stay
  * for weeks, pause to disk when idle, and wake on the next call (a `stathmosd` daemon).
  *
+ * Built on the `stathmos` SDK, which talks to the daemon.
+ *
  *   - lifecycle: create (from a template snapshot, about a second) → exec → destroy, or pause
  *     when the sandbox is retained; adopt wakes the same machine with its memory intact
  *   - commands go straight to the daemon, which holds the call open as long as the command runs;
@@ -10,6 +12,7 @@
  *   - checkpoints are plain git commits, like the other backends
  */
 import { randomUUID } from "node:crypto";
+import { Job, Stathmos, StathmosError, type ExecResult as MachineResult, type Machine } from "stathmos";
 import { ByteQueue } from "../process.js";
 import type { ProviderHealth, SandboxProvider } from "../provider.js";
 import { checkpointVia, hasChangesFromVia, reservedScratchPrepCommand, type GitAccess } from "../git.js";
@@ -26,10 +29,8 @@ import {
   type Sandbox,
   type SandboxSpec,
 } from "../types.js";
-import { StathmosClient, StathmosError, type ExecReply, type ProcessFrame, type ProcessInput } from "./client.js";
-
-export { StathmosClient, StathmosError } from "./client.js";
-export type { MachineRecord, CreateMachine, ExecRequest, ExecReply, TemplateRecord } from "./client.js";
+export { Job, Machine, Stathmos, StathmosError } from "stathmos";
+export type { MachineRecord, TemplateInfo } from "stathmos";
 
 export interface StathmosSandboxConfig {
   /** The daemon's address, e.g. http://127.0.0.1:7070. */
@@ -46,7 +47,7 @@ export interface StathmosSandboxConfig {
 
 /** Stathmos machines as a sandbox provider. */
 export function stathmos(cfg: StathmosSandboxConfig): SandboxProvider {
-  const client = new StathmosClient(cfg.url, cfg.token);
+  const client = new Stathmos({ url: cfg.url, token: cfg.token });
   return {
     name: "stathmos",
     capabilities: {
@@ -65,11 +66,11 @@ export function stathmos(cfg: StathmosSandboxConfig): SandboxProvider {
     // The product decided the sandbox is unused (as E2B's pause, unconditional): open streams such
     // as a file watcher are cut, and reconnect after the next wake.
     suspend: async (handle) => {
-      await client.pause(handle.id, { force: true });
+      await (await client.get(handle.id)).pause({ force: true });
     },
     release: async (handle) => {
       try {
-        await client.deleteMachine(handle.id);
+        await (await client.get(handle.id)).delete();
       } catch (err) {
         if (!(err instanceof StathmosError && err.status === 404)) throw err;
       }
@@ -78,10 +79,10 @@ export function stathmos(cfg: StathmosSandboxConfig): SandboxProvider {
   };
 }
 
-export async function probeStathmos(client: StathmosClient, url: string): Promise<ProviderHealth> {
+export async function probeStathmos(client: Stathmos, url: string): Promise<ProviderHealth> {
   try {
     const health = await client.health();
-    const machines = await client.listMachines().catch(() => undefined);
+    const machines = await client.list().catch(() => undefined);
     const running = machines?.filter((m) => m.status === "running").length;
     const detail = [url, `stathmosd ${health.version}`, ...(machines ? [`${machines.length} machine(s), ${running} running`] : [])];
     return { ok: health.ok, name: "stathmos", detail: detail.join(" · "), info: { version: health.version, machines: machines?.length } };
@@ -99,7 +100,8 @@ export class StathmosSandbox implements Sandbox {
   // layout does.
   readonly scratch = "/home/user/.anchor";
 
-  private readonly client: StathmosClient;
+  private readonly client: Stathmos;
+  private machine?: Machine;
   private readonly processes = new Map<string, ProcessHandle>();
   private started = false;
   private destroyed = false;
@@ -110,7 +112,7 @@ export class StathmosSandbox implements Sandbox {
   ) {
     this.id = spec.adopt ?? newSandboxId();
     this.workspace = spec.workspacePath ?? "/home/user/repo";
-    this.client = new StathmosClient(cfg.url, cfg.token);
+    this.client = new Stathmos({ url: cfg.url, token: cfg.token });
   }
 
   async start(): Promise<void> {
@@ -121,7 +123,8 @@ export class StathmosSandbox implements Sandbox {
     }
     if (this.spec.adopt) {
       try {
-        await this.client.resume(this.id);
+        this.machine = await this.client.get(this.id);
+        await this.machine.resume();
       } catch (err) {
         if (err instanceof StathmosError && err.status === 404) {
           throw new SandboxGoneError(`retained sandbox ${this.id} no longer exists`, this.id);
@@ -135,12 +138,12 @@ export class StathmosSandbox implements Sandbox {
       this.started = true;
       return;
     }
-    await this.client.createMachine({
+    this.machine = await this.client.create({
       id: this.id,
       template: this.spec.image ?? this.cfg.template ?? "base",
       vcpus: this.cfg.vcpus,
-      memory_mib: this.cfg.memoryMib,
-      disk_mib: this.cfg.diskMib,
+      memoryMib: this.cfg.memoryMib,
+      diskMib: this.cfg.diskMib,
     });
     await this.ensureGit();
     if (this.spec.workspacePath) {
@@ -164,47 +167,25 @@ export class StathmosSandbox implements Sandbox {
     const id = randomUUID();
     const stdout = new ByteQueue();
     const stderr = new ByteQueue();
-    const socket = this.client.openProcess(this.id, {
-      cmd: [command, ...args].map(shq).join(" "),
+    const proc = await this.vm().spawn([command, ...args].map(shq).join(" "), {
       cwd: opts.cwd ?? this.workspace,
       env: { ...this.spec.env, ...opts.env },
-      timeout_secs: clampTimeout(opts.timeoutSecs ?? 3600),
-    });
-    const opened = new Promise<void>((resolve, reject) => {
-      socket.addEventListener("open", () => resolve(), { once: true });
-      socket.addEventListener("error", () => reject(new Error(`process stream to ${this.id} failed`)), { once: true });
+      timeoutSecs: clampTimeout(opts.timeoutSecs ?? 3600),
     });
     let finished: { exitCode: number; signal?: string; timedOut: boolean } | undefined;
-    let resolveExit: (value: { exitCode: number; signal?: string; timedOut: boolean }) => void = () => {};
-    const exit = new Promise<{ exitCode: number; signal?: string; timedOut: boolean }>((resolve) => (resolveExit = resolve));
-    const finish = (result: { exitCode: number; signal?: string; timedOut: boolean }) => {
-      if (finished) return;
-      finished = result;
+    proc.onStdout((chunk) => stdout.push(Buffer.from(chunk)));
+    proc.onStderr((chunk) => stderr.push(Buffer.from(chunk)));
+    const exit = proc.exit.then((result) => {
+      finished = { exitCode: result.exitCode, ...(result.signal ? { signal: result.signal } : {}), timedOut: result.timedOut };
       stdout.close();
       stderr.close();
       this.processes.delete(id);
       opts.signal?.removeEventListener("abort", abort);
-      resolveExit(result);
-    };
-    socket.addEventListener("message", (event) => {
-      const frame = JSON.parse(String(event.data)) as ProcessFrame;
-      if (frame.t === "stdout") stdout.push(Buffer.from(frame.data, "base64"));
-      else if (frame.t === "stderr") stderr.push(Buffer.from(frame.data, "base64"));
-      else if (frame.t === "exit") finish({ exitCode: frame.code, ...(frame.signal ? { signal: frame.signal } : {}), timedOut: frame.timed_out });
-      else if (frame.t === "error") {
-        stderr.push(Buffer.from(frame.message));
-        finish({ exitCode: -1, timedOut: false });
-      }
+      return finished;
     });
-    // A stream that closes without an exit frame lost its process: report a failed exit.
-    socket.addEventListener("close", () => finish({ exitCode: -1, timedOut: false }));
-    const send = async (input: ProcessInput) => {
-      await opened;
-      if (!finished) socket.send(JSON.stringify(input));
-    };
     const kill = async (signal: "SIGTERM" | "SIGKILL" = "SIGTERM") => {
       if (finished) return false;
-      await send({ t: "signal", signal });
+      proc.kill(signal);
       return true;
     };
     const abort = () => void kill("SIGKILL");
@@ -216,20 +197,23 @@ export class StathmosSandbox implements Sandbox {
       id,
       stdout,
       stderr,
-      write: (data) => send({ t: "stdin", data: Buffer.from(typeof data === "string" ? data : data).toString("base64") }),
-      endInput: () => send({ t: "stdin_end" }),
+      write: async (data) => {
+        if (!finished) proc.write(data);
+      },
+      endInput: async () => {
+        if (!finished) proc.endInput();
+      },
       wait: () => exit,
       kill,
     };
     this.processes.set(id, handle);
-    await opened;
     return handle;
   }
 
   async pollJob(jobId: string, meta?: { startedAt?: number; timeoutSecs?: number }): Promise<ExecResult | undefined> {
     this.assertUsable();
     try {
-      const state = await this.client.job(this.id, jobId);
+      const state = await this.vm().job(jobId).state();
       if (state.status === "running") return undefined;
       if (state.status === "done") return toResult(state.result);
       return unknownResult(`background job ${jobId} failed: ${state.error}`, meta?.startedAt);
@@ -243,13 +227,13 @@ export class StathmosSandbox implements Sandbox {
 
   async killJob(jobId: string): Promise<boolean> {
     this.assertUsable();
-    return this.client.killJob(this.id, jobId);
+    return this.vm().job(jobId).kill();
   }
 
   async killAllJobs(): Promise<number> {
     this.assertUsable();
     let killed = 0;
-    for (const job of await this.client.runningJobs(this.id)) if (await this.client.killJob(this.id, job)) killed++;
+    for (const job of await this.vm().runningJobs()) if (await this.vm().job(job).kill()) killed++;
     return killed;
   }
 
@@ -283,13 +267,19 @@ export class StathmosSandbox implements Sandbox {
       return;
     }
     try {
-      await this.client.deleteMachine(this.id);
+      await this.vm().delete();
     } catch (err) {
       if (!(err instanceof StathmosError && err.status === 404)) throw err;
     }
   }
 
   // --- internals -----------------------------------------------------------
+
+  /** The machine, set by start(). */
+  private vm(): Machine {
+    if (!this.machine) throw new Error(`sandbox ${this.id} not started — call start() first`);
+    return this.machine;
+  }
 
   private assertUsable(): void {
     if (!this.started) throw new Error(`sandbox ${this.id} not started — call start() first`);
@@ -302,14 +292,11 @@ export class StathmosSandbox implements Sandbox {
     const env = { ...this.spec.env, ...opts.env };
     const started = Date.now();
     try {
-      const reply = await this.client.execOrJob(this.id, {
-        cmd: command,
-        cwd,
-        env,
-        timeout_secs: timeoutSecs,
-        ...(opts.backgroundAfterSecs !== undefined ? { background_after_secs: opts.backgroundAfterSecs } : {}),
-      });
-      if ("background" in reply) {
+      const reply =
+        opts.backgroundAfterSecs !== undefined
+          ? await this.vm().execOrJob(command, { cwd, env, timeoutSecs, backgroundAfterSecs: opts.backgroundAfterSecs })
+          : await this.vm().exec(command, { cwd, env, timeoutSecs });
+      if (reply instanceof Job) {
         // A detached job lives in the daemon, which keeps the machine awake while it runs.
         this.spec.retain = true;
         const after = opts.backgroundAfterSecs ?? 0;
@@ -317,10 +304,10 @@ export class StathmosSandbox implements Sandbox {
           exitCode: -1,
           stdout: "",
           stderr: "",
-          output: `Command still running after ${after}s; moved to the background (${reply.background.job_id}).`,
+          output: `Command still running after ${after}s; moved to the background (${reply.id}).`,
           timedOut: false,
           durationMs: Date.now() - started,
-          background: { jobId: reply.background.job_id },
+          background: { jobId: reply.id },
         };
       }
       return toResult(reply);
@@ -359,7 +346,7 @@ export class StathmosSandbox implements Sandbox {
     if (!host) return;
     const username = this.spec.git?.username ?? "x-access-token";
     const creds = `https://${username}:${await tokenFor()}@${host}\n`;
-    await this.client.writeFile(this.id, "/etc/git-credentials", creds, 0o600);
+    await this.vm().writeFile("/etc/git-credentials", creds, 0o600);
     const r = await this.guest(`git config --global credential.helper "store --file=/etc/git-credentials"`, { cwd: "/", timeoutSecs: 60 });
     if (r.exitCode !== 0) throw new Error(`git credential setup failed (${r.exitCode}): ${r.output.trim()}`);
   }
@@ -393,14 +380,14 @@ export class StathmosSandbox implements Sandbox {
   }
 }
 
-function toResult(reply: ExecReply): ExecResult {
+function toResult(reply: MachineResult): ExecResult {
   return {
-    exitCode: reply.exit_code,
+    exitCode: reply.exitCode,
     stdout: reply.stdout,
     stderr: reply.stderr,
     output: reply.stdout + reply.stderr,
-    timedOut: reply.timed_out,
-    durationMs: reply.duration_ms,
+    timedOut: reply.timedOut,
+    durationMs: reply.durationMs,
   };
 }
 
