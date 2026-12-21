@@ -91,6 +91,11 @@ export class DockerSandbox implements Sandbox {
   async start(): Promise<void> {
     if (this.started) return;
     let createdContainer = false;
+    if (this.spec.wake === false) {
+      throw new Error(
+        "the docker backend starts a stopped container on adopt — `wake: false` would be a promise it cannot keep",
+      );
+    }
 
     if (this.spec.adopt) {
       const status = await this.cli([

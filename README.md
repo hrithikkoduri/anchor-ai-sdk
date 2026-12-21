@@ -340,6 +340,7 @@ stdin/stdout primitive; check `provider.capabilities.processStream` first.
 | --- | --- | --- |
 | **Heyo Computer** | `anchor-ai-sdk/sandbox/heyo` | Image artifact/store on the provider; host-built image kinds are also supported. |
 | **E2B** | `anchor-ai-sdk/sandbox/e2b` | A prepared template name or ID, **not** an arbitrary Docker image at create time. |
+| **Stathmos** | `anchor-ai-sdk/sandbox/stathmos` | A Stathmos server's address and a machine template; machines pause to disk when idle and wake on the next call. |
 | **Docker** | `anchor-ai-sdk/sandbox/docker` | An explicit container image, Docker CLI, and running daemon. |
 | **Local** | `anchor-ai-sdk/sandbox/local` | Host processes and a working directory. **No isolation; trusted dev/CI only.** |
 
@@ -396,6 +397,44 @@ Build a template with `bash`, `git`, coreutils (including `timeout`), and the
 language tools your task needs. `spec.image` can override the template per run;
 `workspacePath` points to a Git workspace already prepared inside it. Neither
 option turns a Docker image name into an E2B template automatically.
+
+</details>
+
+<details>
+<summary><strong>Stathmos: machines that sleep and wake</strong></summary>
+
+```js
+import { stathmos } from "anchor-ai-sdk/sandbox/stathmos";
+
+const provider = stathmos({
+  url: requiredEnv("STATHMOS_URL"),
+  token: process.env.STATHMOS_TOKEN,
+  template: "base",
+});
+```
+
+A retained machine pauses to disk when idle; adopting it, or any call on it,
+wakes it. For a call that must never cost a wake (a page showing `git status`,
+a background refresh), open the sandbox with `wake: false`:
+
+```js
+import { MachineAsleepError } from "anchor-ai-sdk/sandbox/stathmos";
+
+const sandbox = provider.adopt(handle, { wake: false });
+try {
+  await sandbox.start();
+  console.log((await sandbox.exec("git status --short")).stdout);
+} catch (err) {
+  if (!(err instanceof MachineAsleepError)) throw err;
+  // err.machineStatus: "paused" | "stopped" | "archived" | null. Nothing ran and nothing woke.
+}
+```
+
+With `wake: false`, adopt does not resume the machine, and `start()`, `exec()`,
+`openProcess()`, jobs and checkpoints on a paused, stopped or archived machine
+throw `MachineAsleepError` (a `StathmosError`, status 409). It is never an
+unknown result and never "gone": the machine and its workspace are still there.
+Docker, E2B and Heyo wake implicitly, so they reject `wake: false` from `start()`.
 
 </details>
 

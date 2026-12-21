@@ -276,6 +276,11 @@ export class HeyoSandbox implements Sandbox {
         "the heyo backend has no egress control — it declares egressControl: false, so `none` would be a promise it cannot keep",
       );
     }
+    if (this.spec.wake === false) {
+      throw new Error(
+        "the heyo backend wakes a paused sandbox on any call — `wake: false` would be a promise it cannot keep",
+      );
+    }
 
     if (this.spec.adopt) {
       // Adopt the retained deployment: wake it and verify the workspace is

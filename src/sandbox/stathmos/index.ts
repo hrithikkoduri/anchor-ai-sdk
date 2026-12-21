@@ -10,9 +10,11 @@
  *     with `backgroundAfterSecs` a long one comes back as a daemon job (no polling the machine)
  *   - processes stream over a WebSocket; stdin, signals and exit codes are real
  *   - checkpoints are plain git commits, like the other backends
+ *   - with `spec.wake: false` nothing this sandbox does wakes a sleeping machine: a call on a
+ *     paused, stopped or archived machine throws `MachineAsleepError` instead
  */
 import { randomUUID } from "node:crypto";
-import { Job, Stathmos, StathmosError, type ExecResult as MachineResult, type Machine } from "stathmos";
+import { Job, MachineAsleepError, Stathmos, StathmosError, type ExecResult as MachineResult, type Machine } from "stathmos";
 import { ByteQueue } from "../process.js";
 import type { ProviderHealth, SandboxProvider } from "../provider.js";
 import { checkpointVia, hasChangesFromVia, reservedScratchPrepCommand, type GitAccess } from "../git.js";
@@ -29,8 +31,8 @@ import {
   type Sandbox,
   type SandboxSpec,
 } from "../types.js";
-export { Job, Machine, Stathmos, StathmosError } from "stathmos";
-export type { MachineRecord, TemplateInfo } from "stathmos";
+export { Job, Machine, MachineAsleepError, Stathmos, StathmosError } from "stathmos";
+export type { MachineRecord, SleepingStatus, TemplateInfo } from "stathmos";
 
 export interface StathmosSandboxConfig {
   /** The daemon's address, e.g. http://127.0.0.1:7070. */
@@ -101,6 +103,8 @@ export class StathmosSandbox implements Sandbox {
   readonly scratch = "/home/user/.anchor";
 
   private readonly client: Stathmos;
+  /** False: never wake a sleeping machine; calls on one throw `MachineAsleepError` (`spec.wake`). */
+  private readonly wake: boolean;
   private machine?: Machine;
   private readonly processes = new Map<string, ProcessHandle>();
   private started = false;
@@ -112,7 +116,8 @@ export class StathmosSandbox implements Sandbox {
   ) {
     this.id = spec.adopt ?? newSandboxId();
     this.workspace = spec.workspacePath ?? "/home/user/repo";
-    this.client = new Stathmos({ url: cfg.url, token: cfg.token });
+    this.wake = spec.wake ?? true;
+    this.client = new Stathmos({ url: cfg.url, token: cfg.token, wake: this.wake });
   }
 
   async start(): Promise<void> {
@@ -124,8 +129,10 @@ export class StathmosSandbox implements Sandbox {
     if (this.spec.adopt) {
       try {
         this.machine = await this.client.get(this.id);
-        await this.machine.resume();
+        // Without wake the calls below find out: a machine asleep throws MachineAsleepError.
+        if (this.wake) await this.machine.resume();
       } catch (err) {
+        if (err instanceof MachineAsleepError) throw err;
         if (err instanceof StathmosError && err.status === 404) {
           throw new SandboxGoneError(`retained sandbox ${this.id} no longer exists`, this.id);
         }
@@ -167,11 +174,13 @@ export class StathmosSandbox implements Sandbox {
     const id = randomUUID();
     const stdout = new ByteQueue();
     const stderr = new ByteQueue();
-    const proc = await this.vm().spawn([command, ...args].map(shq).join(" "), {
-      cwd: opts.cwd ?? this.workspace,
-      env: { ...this.spec.env, ...opts.env },
-      timeoutSecs: clampTimeout(opts.timeoutSecs ?? 3600),
-    });
+    const proc = await this.vm()
+      .spawn([command, ...args].map(shq).join(" "), {
+        cwd: opts.cwd ?? this.workspace,
+        env: { ...this.spec.env, ...opts.env },
+        timeoutSecs: clampTimeout(opts.timeoutSecs ?? 3600),
+      })
+      .catch((err: unknown) => this.asleepOr(err));
     let finished: { exitCode: number; signal?: string; timedOut: boolean } | undefined;
     proc.onStdout((chunk) => stdout.push(Buffer.from(chunk)));
     proc.onStderr((chunk) => stderr.push(Buffer.from(chunk)));
@@ -239,12 +248,12 @@ export class StathmosSandbox implements Sandbox {
 
   async checkpoint(message: string, opts?: { push?: string }): Promise<Checkpoint> {
     this.assertUsable();
-    return checkpointVia(this.gitAccess(), message, opts ?? {});
+    return this.surfacingAsleep((access) => checkpointVia(access, message, opts ?? {}));
   }
 
   async hasChangesFrom(ref: string): Promise<boolean> {
     this.assertUsable();
-    return hasChangesFromVia(this.gitAccess(), ref);
+    return this.surfacingAsleep((access) => hasChangesFromVia(access, ref));
   }
 
   async fork(): Promise<Sandbox> {
@@ -312,9 +321,45 @@ export class StathmosSandbox implements Sandbox {
       }
       return toResult(reply);
     } catch (err) {
+      // Nothing ran: the machine sleeps and this sandbox may not wake it. Not unknown, not gone.
+      if (err instanceof MachineAsleepError) throw err;
       if (err instanceof StathmosError && err.status === 404) throw new SandboxGoneError(`sandbox ${this.id} no longer exists`, this.id);
       return unknownResult(`Execution request failed; command completion is unknown: ${err instanceof Error ? err.message : String(err)}`, started);
     }
+  }
+
+  /**
+   * A spawn that may not wake its machine fails as a plain stream error (a WebSocket carries no
+   * status): when the machine is not running, say so with `MachineAsleepError`. Reading the record
+   * never wakes it.
+   */
+  private async asleepOr(err: unknown): Promise<never> {
+    if (this.wake || err instanceof MachineAsleepError) throw err;
+    const status = await this.vm()
+      .refresh()
+      .then((record) => record.status)
+      .catch(() => undefined);
+    if (status && status !== "running") throw new MachineAsleepError(`machine ${this.id} is ${status} and this sandbox may not wake it`, status);
+    throw err;
+  }
+
+  /**
+   * The shared git helpers fail open on errors (`hasChangesFromVia` answers "changed"); a machine
+   * asleep is not a failure to paper over, so it is thrown after them.
+   */
+  private async surfacingAsleep<T>(run: (access: GitAccess) => Promise<T>): Promise<T> {
+    let asleep: MachineAsleepError | undefined;
+    const note = <R>(call: Promise<R>): Promise<R> =>
+      call.catch((err: unknown) => {
+        if (err instanceof MachineAsleepError) asleep ??= err;
+        throw err;
+      });
+    const base = this.gitAccess();
+    const result = await run({ git: (args, opts) => note(base.git(args, opts)), shell: (command, opts) => note(base.shell(command, opts)) }).catch((err: unknown) => {
+      throw asleep ?? err;
+    });
+    if (asleep) throw asleep;
+    return result;
   }
 
   private gitAccess(): GitAccess {
