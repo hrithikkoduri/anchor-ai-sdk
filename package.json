@@ -99,6 +99,6 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "~1.8.0",
-    "stathmos": "^0.2.0"
+    "stathmos": "^0.2.11"
   }
 }
