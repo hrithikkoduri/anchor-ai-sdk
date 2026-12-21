@@ -177,6 +177,16 @@ export interface SandboxSpec {
    */
   adopt?: string;
   /**
+   * Whether this sandbox may wake its machine when it sleeps (default true).
+   * `false` is for calls that must never cost a wake (a page showing
+   * `git status`, a background refresh): adopting a sleeping machine does not
+   * resume it, and any call on one throws the provider's asleep error (Stathmos:
+   * `MachineAsleepError`) instead of an unknown result or "gone"; nothing runs.
+   * Only Stathmos honors it, and local (a directory never sleeps); providers
+   * that wake implicitly (E2B, Heyo, Docker) REJECT `false` loudly from start().
+   */
+  wake?: boolean;
+  /**
    * The image for THIS sandbox, when the provider can vary it per sandbox.
    * Docker interprets it as a container image; E2B interprets it as a
    * template name or ID (E2B has no Docker-image-at-create); Heyo interprets

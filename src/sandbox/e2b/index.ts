@@ -201,6 +201,11 @@ export class E2BSandbox implements Sandbox {
         "the e2b backend has no egress control yet — it declares egressControl: false",
       );
     }
+    if (this.spec.wake === false) {
+      throw new Error(
+        "the e2b backend wakes a paused sandbox on any call — `wake: false` would be a promise it cannot keep",
+      );
+    }
     let created = false;
 
     try {
