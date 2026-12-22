@@ -16,6 +16,7 @@
 import { randomUUID } from "node:crypto";
 import { Job, MachineAsleepError, Stathmos, StathmosError, type ExecResult as MachineResult, type Machine } from "stathmos";
 import { ByteQueue } from "../process.js";
+import { checkRetainedWorkspace } from "../workspace-probe.js";
 import type { ProviderHealth, SandboxProvider } from "../provider.js";
 import { checkpointVia, hasChangesFromVia, reservedScratchPrepCommand, type GitAccess } from "../git.js";
 import {
@@ -139,8 +140,7 @@ export class StathmosSandbox implements Sandbox {
         throw new Error(`retained sandbox ${this.id} is unavailable: ${err instanceof Error ? err.message : String(err)}`);
       }
       await this.setupGitCredentials();
-      const probe = await this.guest(`[ -d ${shq(this.workspace)}/.git ] && echo ok || echo missing`, { cwd: "/", timeoutSecs: 30 });
-      if (probe.stdout.trim() !== "ok") throw new SandboxGoneError(`retained sandbox ${this.id} has no workspace`, this.id);
+      await checkRetainedWorkspace(this.id, this.workspace, (command) => this.guest(command, { cwd: "/", timeoutSecs: 30 }));
       await this.prepareScratch();
       this.started = true;
       return;

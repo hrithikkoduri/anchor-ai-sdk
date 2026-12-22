@@ -18,6 +18,7 @@ import { Hws, type Shell } from "@heyocomputer/hws";
 import { HeyoGuestExecutor } from "./exec.js";
 import { upsertHeyoSecret } from "./secret.js";
 import { ByteQueue } from "../process.js";
+import { checkRetainedWorkspace } from "../workspace-probe.js";
 import { heyoImagePublisher } from "./image.js";
 import type { ProviderHealth, SandboxProvider } from "../provider.js";
 import {
@@ -304,15 +305,9 @@ export class HeyoSandbox implements Sandbox {
       }
       await this.ensureGit();
       await this.setupGitCredentials();
-      const probe = await this.guest(
-        `[ -d ${this.workspace}/.git ] && echo ok || echo missing`,
-        { cwd: "/", timeoutSecs: 30 },
+      await checkRetainedWorkspace(this.id, this.workspace, (command) =>
+        this.guest(command, { cwd: "/", timeoutSecs: 30 }),
       );
-      if (probe.stdout.trim() !== "ok")
-        throw new SandboxGoneError(
-          `retained sandbox ${this.id} has no workspace`,
-          this.id,
-        );
       await this.prepareScratch();
       this.started = true;
       return;
